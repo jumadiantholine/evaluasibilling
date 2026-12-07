@@ -1,11 +1,42 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { motion } from "framer-motion";
+import { Toaster, toast } from "sonner";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import {
+  AlertTriangle,
+  BarChart3,
+  CalendarDays,
+  CheckCircle2,
+  ChevronDown,
+  Clock,
+  Database,
+  FileDown,
+  FileSpreadsheet,
+  Info,
+  Loader2,
+  MapPin,
+  RefreshCw,
+  UploadCloud,
+  X,
+  XCircle,
+  Zap,
+} from "lucide-react";
 
 /* ============================================================
-   CEK DPM - Evaluasi Billing : Pusat Upload
+   CEK DPM - Evaluasi Billing : Pusat Upload Sorek (UP3)
    - Pilih ULP (5 unit) + BLTH terlebih dahulu
-   - Upload MCR / PEC MCR / SOREK dengan template standar
+   - Upload Sorek dengan template standar
+   - Statistik, grafik, riwayat, notifikasi toast
    ============================================================ */
 
 type Ulp = { code: string; name: string };
@@ -16,50 +47,6 @@ const ULP_OPTIONS: Ulp[] = [
   { code: "51672", name: "Muncar" },
   { code: "51673", name: "Genteng" },
   { code: "51675", name: "Jajag" },
-];
-
-type Jenis = "MCR" | "PEC" | "SOREK";
-
-type MenuInfo = {
-  jenis: Jenis;
-  title: string;
-  subtitle: string;
-  desc: string;
-  template: string;
-  icon: string;
-  accent: string;
-  note?: string;
-};
-
-const MENUS: MenuInfo[] = [
-  {
-    jenis: "MCR",
-    title: "Upload MCR",
-    subtitle: "Meter Close Report",
-    desc: "Data pembacaan meter pelanggan ULP terpilih pada BLTH berjalan.",
-    template: "/templates/template-mcr.xlsx",
-    icon: "M",
-    accent: "bg-blue-600 hover:bg-blue-700",
-  },
-  {
-    jenis: "PEC",
-    title: "Upload PEC MCR",
-    subtitle: "Pelanggan Mutasi",
-    desc: "Data pelanggan yang mengalami mutasi (pasang/cabut/pindah) pada BLTH.",
-    template: "/templates/template-pec-mcr.xlsx",
-    icon: "P",
-    accent: "bg-amber-600 hover:bg-amber-700",
-  },
-  {
-    jenis: "SOREK",
-    title: "Upload Sorek",
-    subtitle: "Rekening Pelanggan",
-    desc: "Data rekening terbit (jam nyala & pemakaian kWh) hasil export sorek.",
-    template: "/templates/template-sorek.xlsx",
-    icon: "S",
-    accent: "bg-emerald-600 hover:bg-emerald-700",
-    note: "SOREK umumnya memakai BLTH satu bulan SEBELUM MCR (mis. MCR 202611 → SOREK 202610).",
-  },
 ];
 
 const BULAN = [
@@ -88,6 +75,36 @@ function monthOptions(): MonthOpt[] {
   return out;
 }
 
+function blthLabel(v: string): string {
+  const y = v.slice(0, 4);
+  const m = Number(v.slice(4, 6)) - 1;
+  return m >= 0 && m < 12 ? `${BULAN[m]} ${y}` : v;
+}
+
+const nf = new Intl.NumberFormat("id-ID");
+const dateFmt = new Intl.DateTimeFormat("id-ID", {
+  weekday: "long",
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+  timeZone: "Asia/Jakarta",
+});
+const clockFmt = new Intl.DateTimeFormat("id-ID", {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+  timeZone: "Asia/Jakarta",
+});
+
+function fmtSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
+}
+
+/* ---------- tipe data ---------- */
+
 type UploadResult = {
   ok: boolean;
   rowCount?: number;
@@ -106,35 +123,134 @@ type HistoryRow = {
   uploaded_at: string;
 };
 
-type MenuState = {
-  file: File | null;
-  status: "idle" | "uploading" | "done" | "error";
-  result: UploadResult | null;
-};
+type Phase = "idle" | "uploading" | "done" | "error";
 
-const EMPTY_STATE: MenuState = { file: null, status: "idle", result: null };
+/* ---------- upload dengan progress sungguhan (XHR) ---------- */
+
+function xhrUpload(
+  fd: FormData,
+  onProgress: (pct: number) => void
+): Promise<{ httpOk: boolean; json: UploadResult }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/upload-center");
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && e.total > 0) {
+        onProgress(Math.min(99, Math.round((e.loaded / e.total) * 100)));
+      }
+    };
+    xhr.onload = () => {
+      let json: UploadResult = {
+        ok: false,
+        error: "Respon server tidak dapat dibaca. Coba lagi.",
+      };
+      try {
+        json = JSON.parse(xhr.responseText) as UploadResult;
+      } catch {
+        /* pakai default */
+      }
+      resolve({ httpOk: xhr.status >= 200 && xhr.status < 300, json });
+    };
+    xhr.onerror = () => reject(new Error("network"));
+    xhr.send(fd);
+  });
+}
+
+/* ---------- angka berhitung naik ---------- */
+
+function CountUp({ value, duration = 850 }: { value: number; duration?: number }) {
+  const [display, setDisplay] = useState(0);
+  useEffect(() => {
+    let raf = 0;
+    const t0 = performance.now();
+    const step = (t: number) => {
+      const p = Math.min(1, (t - t0) / duration);
+      const eased = 1 - Math.pow(1 - p, 3);
+      setDisplay(Math.round(value * eased));
+      if (p < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [value, duration]);
+  return <>{nf.format(display)}</>;
+}
+
+/* ---------- kartu statistik ---------- */
+
+function StatCard({
+  icon: Icon,
+  label,
+  value,
+  hint,
+  accent,
+  delay,
+}: {
+  icon: React.ComponentType<{ className?: string }>;
+  label: string;
+  value: React.ReactNode;
+  hint?: string;
+  accent: string;
+  delay: number;
+}) {
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 14 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.45, delay }}
+      className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-lg hover:shadow-slate-200/70"
+    >
+      <span className={"flex h-9 w-9 items-center justify-center rounded-xl " + accent}>
+        <Icon className="h-4 w-4" />
+      </span>
+      <p className="mt-3 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-[26px]">
+        {value}
+      </p>
+      <p className="mt-0.5 text-[11px] font-bold uppercase tracking-wide text-slate-400">
+        {label}
+      </p>
+      {hint && <p className="mt-0.5 text-[10px] text-slate-400">{hint}</p>}
+    </motion.div>
+  );
+}
+
+/* ================= HALAMAN ================= */
 
 export default function HomePage() {
   const months = useMemo(monthOptions, []);
   const [ulp, setUlp] = useState<string>("");
   const [blth, setBlth] = useState<string>(months[0]?.value ?? "");
-  const [menus, setMenus] = useState<Record<Jenis, MenuState>>({
-    MCR: { ...EMPTY_STATE },
-    PEC: { ...EMPTY_STATE },
-    SOREK: { ...EMPTY_STATE },
-  });
+  const [file, setFile] = useState<File | null>(null);
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [pct, setPct] = useState(0);
+  const [result, setResult] = useState<UploadResult | null>(null);
+  const [durasi, setDurasi] = useState(0);
+  const [dragging, setDragging] = useState(false);
+
   const [history, setHistory] = useState<HistoryRow[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
-  const inputs = useRef<Record<string, HTMLInputElement | null>>({});
+  const [dbError, setDbError] = useState<string | null>(null);
+  const [now, setNow] = useState<Date | null>(null);
 
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  /* jam hidup (WIB) */
+  useEffect(() => {
+    setNow(new Date());
+    const id = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  /* ambil riwayat */
   const refreshHistory = useCallback(async () => {
     setLoadingHistory(true);
     try {
       const res = await fetch("/api/upload-center", { cache: "no-store" });
-      const json = (await res.json()) as { data?: HistoryRow[] };
+      const json = (await res.json()) as { ok?: boolean; data?: HistoryRow[]; error?: string };
+      if (json.ok === false && json.error) setDbError(json.error);
+      else setDbError(null);
       setHistory(json.data ?? []);
     } catch {
-      /* diamkan */
+      setDbError("Tidak dapat menghubungi server saat memuat riwayat.");
     } finally {
       setLoadingHistory(false);
     }
@@ -145,366 +261,727 @@ export default function HomePage() {
   }, [refreshHistory]);
 
   const siap = ulp !== "" && blth !== "";
+  const locked = phase === "uploading";
+  const ulpName = ULP_OPTIONS.find((u) => u.code === ulp)?.name;
 
-  function setMenuState(jenis: Jenis, patch: Partial<MenuState>) {
-    setMenus((prev) => ({ ...prev, [jenis]: { ...prev[jenis], ...patch } }));
+  function pickFile(f: File | null) {
+    setFile(f);
+    setPhase("idle");
+    setResult(null);
+    setPct(0);
   }
 
-  function pickFile(jenis: Jenis, f: File | null) {
-    setMenuState(jenis, { file: f, status: "idle", result: null });
-  }
-
-  async function doUpload(jenis: Jenis) {
-    const st = menus[jenis];
-    if (!siap || !st.file || st.status === "uploading") return;
-    setMenuState(jenis, { status: "uploading", result: null });
+  async function doUpload() {
+    if (!siap || !file || locked) return;
+    setPhase("uploading");
+    setPct(0);
+    setResult(null);
+    const t0 = performance.now();
     try {
       const fd = new FormData();
       fd.append("ulp", ulp);
       fd.append("blth", blth);
-      fd.append("jenis", jenis);
-      fd.append("file", st.file);
-      const res = await fetch("/api/upload-center", { method: "POST", body: fd });
-      const json = (await res.json()) as UploadResult;
-      setMenuState(jenis, { status: res.ok && json.ok ? "done" : "error", result: json });
-      if (res.ok && json.ok) refreshHistory();
+      fd.append("jenis", "SOREK");
+      fd.append("file", file);
+      const { httpOk, json } = await xhrUpload(fd, setPct);
+      setPct(100);
+      if (httpOk && json.ok) {
+        const ms = performance.now() - t0;
+        setDurasi(ms);
+        setPhase("done");
+        setResult(json);
+        toast.success(`${nf.format(json.rowCount ?? 0)} baris data tersimpan`, {
+          description: `${ulpName ?? ulp} · BLTH ${blth} · ${(ms / 1000).toFixed(1)} detik`,
+        });
+        refreshHistory();
+      } else {
+        setPhase("error");
+        setResult(json);
+        toast.error("Upload gagal", { description: json.error ?? "Coba lagi." });
+      }
     } catch {
-      setMenuState(jenis, {
-        status: "error",
-        result: { ok: false, error: "Gagal menghubungi server. Coba lagi." },
+      setPhase("error");
+      setResult({
+        ok: false,
+        error: "Gagal menghubungi server. Periksa koneksi internet lalu coba lagi.",
       });
+      toast.error("Upload gagal", { description: "Koneksi ke server terputus." });
     }
   }
 
-  const ulpName = ULP_OPTIONS.find((u) => u.code === ulp)?.name;
+  /* ---------- statistik & grafik dari riwayat ---------- */
+  const stats = useMemo(() => {
+    const totalUpload = history.length;
+    const totalBaris = history.reduce((s, h) => s + (h.row_count ?? 0), 0);
+    const ulpAktif = new Set(history.map((h) => h.ulp)).size;
+    const blthIni = history.filter((h) => h.blth === (months[0]?.value ?? "")).length;
+    return { totalUpload, totalBaris, ulpAktif, blthIni };
+  }, [history, months]);
+
+  const chartData = useMemo(
+    () =>
+      ULP_OPTIONS.map((u) => ({
+        ulp: u.name,
+        baris: history
+          .filter((h) => h.ulp === u.code)
+          .reduce((s, h) => s + (h.row_count ?? 0), 0),
+      })),
+    [history]
+  );
 
   return (
     <div className="pb-16">
       {/* ================= HERO ================= */}
-      <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-blue-800 via-blue-700 to-sky-600 px-6 py-10 text-white shadow-xl sm:px-10 sm:py-14">
-        <div className="pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full bg-white/10 blur-2xl" />
-        <div className="pointer-events-none absolute -bottom-24 left-1/3 h-64 w-64 rounded-full bg-sky-300/20 blur-3xl" />
+      <section className="relative overflow-hidden rounded-3xl bg-slate-900 px-6 py-12 text-white shadow-2xl shadow-slate-900/30 sm:px-10 sm:py-14">
+        <div className="aurora aurora-1" style={{ top: "-6rem", left: "-5rem" }} />
+        <div className="aurora aurora-2" style={{ bottom: "-8rem", left: "30%" }} />
+        <div className="aurora aurora-3" style={{ top: "-4rem", right: "-6rem" }} />
+        <div className="dotgrid pointer-events-none absolute inset-0 opacity-50" />
+
         <div className="relative max-w-2xl">
-          <span className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider backdrop-blur">
-            UP3 Banyuwangi · Aplikasi Internal
-          </span>
-          <h1 className="mt-4 text-3xl font-extrabold leading-tight tracking-tight sm:text-4xl">
-            CEK DPM — Evaluasi Billing
-          </h1>
-          <p className="mt-3 text-sm leading-relaxed text-blue-100 sm:text-base">
-            Pilih ULP dan periode BLTH, lalu unggah file MCR, PEC MCR, dan Sorek
-            sesuai template standar. Sistem memeriksa format dan menyimpan data
-            secara otomatis.
-          </p>
-          <div className="mt-5 flex flex-wrap gap-2">
-            {ULP_OPTIONS.map((u) => (
-              <span
-                key={u.code}
-                className={
-                  "rounded-full px-3 py-1 text-xs font-semibold transition " +
-                  (ulp === u.code
-                    ? "bg-white text-blue-800 shadow"
-                    : "bg-white/10 text-blue-50 hover:bg-white/20")
-                }
-              >
-                {u.name} · {u.code}
+          <motion.div
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.5 }}
+          >
+            <span className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-[11px] font-bold uppercase tracking-wider ring-1 ring-white/15 backdrop-blur">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              UP3 Banyuwangi · Aplikasi Internal
+            </span>
+            <h1 className="mt-4 text-3xl font-extrabold leading-tight tracking-tight sm:text-[42px]">
+              Evaluasi Billing
+              <span className="block bg-gradient-to-r from-sky-300 via-cyan-300 to-emerald-300 bg-clip-text text-transparent">
+                Pusat Upload Sorek
               </span>
-            ))}
-          </div>
+            </h1>
+            <p className="mt-4 max-w-xl text-sm leading-relaxed text-slate-300 sm:text-base">
+              Pilih ULP dan periode BLTH, lalu unggah file Sorek sesuai template
+              standar. Sistem memeriksa format, memberi peringatan data, dan
+              menyimpannya ke database — semua dalam satu alur.
+            </p>
+          </motion.div>
+
+          <motion.div
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.5, delay: 0.12 }}
+            className="mt-6 flex flex-wrap items-center gap-3"
+          >
+            <span className="inline-flex items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-xs font-semibold text-slate-200 ring-1 ring-white/10 backdrop-blur">
+              <Clock className="h-3.5 w-3.5 text-sky-300" />
+              {now ? `${dateFmt.format(now)} · ${clockFmt.format(now)} WIB` : "Memuat waktu…"}
+            </span>
+            <span className="inline-flex items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-xs font-semibold text-slate-200 ring-1 ring-white/10 backdrop-blur">
+              <MapPin className="h-3.5 w-3.5 text-emerald-300" />
+              Melayani 5 ULP
+            </span>
+          </motion.div>
         </div>
       </section>
 
-      {/* ================= PILIHAN KONTEKS ================= */}
-      <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-        <div className="flex flex-col gap-5 sm:flex-row sm:items-end">
-          <div className="flex-1">
-            <label className="mb-1.5 block text-xs font-bold uppercase tracking-wide text-slate-500">
-              1 · Pilih ULP (Unit Layanan Pelanggan)
-            </label>
-            <select
-              value={ulp}
-              onChange={(e) => setUlp(e.target.value)}
-              className="w-full appearance-none rounded-xl border-2 border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-800 outline-none transition focus:border-blue-500 focus:bg-white"
-            >
-              <option value="">— Pilih ULP —</option>
-              {ULP_OPTIONS.map((u) => (
-                <option key={u.code} value={u.code}>
-                  {u.name} ({u.code})
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="flex-1">
-            <label className="mb-1.5 block text-xs font-bold uppercase tracking-wide text-slate-500">
-              2 · Pilih BLTH (Bulan-Tahun)
-            </label>
-            <select
-              value={blth}
-              onChange={(e) => setBlth(e.target.value)}
-              className="w-full appearance-none rounded-xl border-2 border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-800 outline-none transition focus:border-blue-500 focus:bg-white"
-            >
-              {months.map((m) => (
-                <option key={m.value} value={m.value}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="rounded-xl bg-blue-50 px-4 py-3 text-sm font-semibold text-blue-800 ring-1 ring-blue-100 sm:w-56">
+      {/* ================= LANGKAH 1 : UNIT & PERIODE ================= */}
+      <motion.section
+        initial={{ opacity: 0, y: 18 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.5, delay: 0.08 }}
+        className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6"
+      >
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2.5 text-lg font-bold text-slate-900">
+            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-[13px] font-extrabold text-white">
+              1
+            </span>
+            Pilih Unit &amp; Periode
+          </h2>
+          <span
+            className={
+              "inline-flex items-center gap-2 rounded-xl px-3 py-1.5 text-xs font-bold ring-1 " +
+              (siap
+                ? "bg-emerald-50 text-emerald-800 ring-emerald-200"
+                : "bg-amber-50 text-amber-700 ring-amber-200")
+            }
+          >
             {siap ? (
               <>
-                {ulpName}
-                <span className="mx-1 text-blue-300">·</span>
-                BLTH {blth}
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                {ulpName} · BLTH {blth}
               </>
             ) : (
-              <span className="text-slate-500">Lengkapi pilihan di samping →</span>
+              <>
+                <AlertTriangle className="h-3.5 w-3.5" />
+                Pilih ULP &amp; BLTH dulu
+              </>
             )}
-          </div>
+          </span>
         </div>
-      </section>
 
-      {/* ================= KARTU UPLOAD ================= */}
-      <section className="mt-8">
-        <h2 className="mb-4 flex flex-wrap items-center gap-2 text-lg font-bold text-slate-800">
-          3 · Pilih file untuk diunggah
-          {!siap && (
-            <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-700">
-              pilih ULP & BLTH dulu
-            </span>
-          )}
-        </h2>
-        <div className="grid gap-5 lg:grid-cols-3">
-          {MENUS.map((m) => {
-            const st = menus[m.jenis];
+        {/* ULP sebagai tombol pilihan (bukan dropdown) */}
+        <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-slate-400">
+          ULP (Unit Layanan Pelanggan)
+        </p>
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+          {ULP_OPTIONS.map((u) => {
+            const active = ulp === u.code;
             return (
-              <article
-                key={m.jenis}
-                className="flex flex-col rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition hover:shadow-md"
+              <motion.button
+                key={u.code}
+                type="button"
+                disabled={locked}
+                whileTap={{ scale: 0.96 }}
+                onClick={() => setUlp(u.code)}
+                className={
+                  "relative overflow-hidden rounded-xl border-2 px-3 py-3 text-left transition-all disabled:cursor-not-allowed disabled:opacity-60 " +
+                  (active
+                    ? "border-slate-900 bg-slate-900 shadow-lg shadow-slate-900/25"
+                    : "border-slate-200 bg-slate-50 hover:-translate-y-0.5 hover:border-slate-400 hover:bg-white hover:shadow-md")
+                }
               >
-                <div className="flex items-start gap-3">
-                  <div
-                    className={
-                      "flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-lg font-extrabold text-white " +
-                      m.accent
-                    }
-                  >
-                    {m.icon}
-                  </div>
-                  <div className="min-w-0">
-                    <h3 className="truncate text-base font-bold text-slate-900">{m.title}</h3>
-                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                      {m.subtitle}
-                    </p>
-                  </div>
-                </div>
-                <p className="mt-3 text-xs leading-relaxed text-slate-500">{m.desc}</p>
-                {m.note && (
-                  <p className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-500 ring-1 ring-slate-100">
-                    {m.note}
-                  </p>
+                {active && (
+                  <CheckCircle2 className="absolute right-2 top-2 h-4 w-4 text-emerald-400" />
                 )}
-
-                <a
-                  href={m.template}
-                  download
-                  className="mt-4 inline-flex w-fit items-center gap-2 rounded-lg border-2 border-dashed border-slate-300 px-3 py-2 text-xs font-bold text-slate-600 transition hover:border-slate-400 hover:bg-slate-50 hover:text-slate-800"
-                >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                    <polyline points="7 10 12 15 17 10" />
-                    <line x1="12" y1="15" x2="12" y2="3" />
-                  </svg>
-                  Unduh Template Excel Standar
-                </a>
-
-                <div
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    pickFile(m.jenis, e.dataTransfer.files?.[0] ?? null);
-                  }}
-                  onClick={() => inputs.current[m.jenis]?.click()}
+                <p
                   className={
-                    "mt-4 cursor-pointer rounded-xl border-2 border-dashed px-4 py-6 text-center transition " +
-                    (st.file
-                      ? "border-emerald-300 bg-emerald-50/60"
-                      : "border-slate-300 bg-slate-50/60 hover:border-blue-400 hover:bg-blue-50/40")
+                    "font-mono text-sm font-extrabold " +
+                    (active ? "text-white" : "text-slate-700")
                   }
                 >
-                  <input
-                    ref={(el) => {
-                      inputs.current[m.jenis] = el;
-                    }}
-                    type="file"
-                    accept=".xlsx,.xls"
-                    className="hidden"
-                    onChange={(e) => pickFile(m.jenis, e.target.files?.[0] ?? null)}
-                  />
-                  {st.file ? (
-                    <div>
-                      <p className="text-sm font-bold text-emerald-700">✓ {st.file.name}</p>
-                      <p className="text-[11px] text-slate-500">
-                        {(st.file.size / 1024 / 1024).toFixed(2)} MB — klik untuk ganti file
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="text-slate-400">
-                      <svg className="mx-auto mb-2 h-7 w-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                        <polyline points="17 8 12 3 7 8" />
-                        <line x1="12" y1="3" x2="12" y2="15" />
-                      </svg>
-                      <p className="text-xs font-semibold">Tarik file ke sini atau klik</p>
-                      <p className="text-[10px]">format .xlsx / .xls sesuai template</p>
-                    </div>
-                  )}
-                </div>
-
-                <button
-                  onClick={() => doUpload(m.jenis)}
-                  disabled={!siap || !st.file || st.status === "uploading"}
+                  {u.code}
+                </p>
+                <p
                   className={
-                    "mt-4 w-full rounded-xl py-3 text-sm font-bold text-white shadow transition " +
-                    m.accent +
-                    " disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
+                    "mt-0.5 text-[11px] font-semibold leading-tight " +
+                    (active ? "text-slate-300" : "text-slate-500")
                   }
                 >
-                  {st.status === "uploading" ? "Mengunggah & memeriksa..." : "Unggah & Periksa"}
-                </button>
-
-                {st.status === "done" && st.result?.ok && (
-                  <div className="mt-4 rounded-xl bg-emerald-50 p-3 ring-1 ring-emerald-200">
-                    <p className="text-sm font-bold text-emerald-800">
-                      ✓ Berhasil — {st.result.rowCount} baris tersimpan
-                    </p>
-                    {(st.result.issues ?? []).length > 0 && (
-                      <ul className="mt-2 space-y-1">
-                        {(st.result.issues ?? []).map((s, i) => (
-                          <li key={i} className="text-[11px] leading-snug text-amber-700">
-                            ⚠ {s}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                    {(st.result.preview ?? []).length > 0 && (
-                      <details className="mt-2">
-                        <summary className="cursor-pointer text-[11px] font-bold text-emerald-800">
-                          Lihat pratinjau data
-                        </summary>
-                        <div className="mt-2 max-h-44 overflow-auto rounded-lg bg-white ring-1 ring-slate-200">
-                          <table className="w-full text-[10px]">
-                            <thead>
-                              <tr className="bg-slate-100 text-left">
-                                {(st.result.preview ?? [])
-                                  .slice(0, 1)
-                                  .map((row) =>
-                                    Object.keys(row)
-                                      .slice(0, 8)
-                                      .map((k) => (
-                                        <th key={k} className="whitespace-nowrap px-2 py-1 font-bold text-slate-600">
-                                          {k}
-                                        </th>
-                                      ))
-                                  )}
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {(st.result.preview ?? []).slice(0, 6).map((row, ri) => (
-                                <tr key={ri} className="border-t border-slate-100">
-                                  {Object.values(row)
-                                    .slice(0, 8)
-                                    .map((v, ci) => (
-                                      <td key={ci} className="whitespace-nowrap px-2 py-1 text-slate-600">
-                                        {String(v).slice(0, 18)}
-                                      </td>
-                                    ))}
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      </details>
-                    )}
-                  </div>
-                )}
-
-                {st.status === "error" && st.result && (
-                  <div className="mt-4 rounded-xl bg-red-50 p-3 ring-1 ring-red-200">
-                    <p className="text-xs font-bold text-red-700">✕ Gagal:</p>
-                    <p className="text-[11px] leading-relaxed text-red-700">{st.result.error}</p>
-                  </div>
-                )}
-              </article>
+                  {u.name}
+                </p>
+              </motion.button>
             );
           })}
         </div>
+
+        {/* BLTH */}
+        <div className="mt-5 grid gap-4 sm:grid-cols-2">
+          <div>
+            <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wide text-slate-400">
+              BLTH (Bulan-Tahun) — 24 periode terakhir
+            </label>
+            <div className="relative">
+              <CalendarDays className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <select
+                value={blth}
+                disabled={locked}
+                onChange={(e) => setBlth(e.target.value)}
+                className="w-full appearance-none rounded-xl border-2 border-slate-200 bg-slate-50 py-3 pl-10 pr-10 text-sm font-semibold text-slate-800 outline-none transition focus:border-slate-500 focus:bg-white disabled:cursor-not-allowed"
+              >
+                {months.map((m) => (
+                  <option key={m.value} value={m.value}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            </div>
+          </div>
+          <div className="flex items-center gap-2.5 rounded-xl bg-sky-50 px-4 py-3 ring-1 ring-sky-100">
+            <Info className="h-4 w-4 shrink-0 text-sky-600" />
+            <p className="text-[11px] leading-relaxed text-sky-800">
+              Data Sorek umumnya memakai BLTH <b>satu bulan sebelum</b> periode
+              rekening yang dievaluasi. Contoh: evaluasi rekening Desember 2026
+              gunakan BLTH November 2026.
+            </p>
+          </div>
+        </div>
+      </motion.section>
+
+      {/* ================= LANGKAH 2 : UPLOAD ================= */}
+      <motion.section
+        initial={{ opacity: 0, y: 18 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.5, delay: 0.14 }}
+        className="mt-6 grid gap-6 lg:grid-cols-5"
+      >
+        {/* kartu kiri: dropzone + progres + hasil */}
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 lg:col-span-3">
+          <h2 className="mb-4 flex items-center gap-2.5 text-lg font-bold text-slate-900">
+            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-[13px] font-extrabold text-white">
+              2
+            </span>
+            Unggah File Sorek
+          </h2>
+
+          {file && (
+            <div className="mb-4 flex items-center gap-3 rounded-xl bg-slate-50 p-3 ring-1 ring-slate-200">
+              <FileSpreadsheet className="h-8 w-8 shrink-0 text-emerald-600" />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-bold text-slate-800">{file.name}</p>
+                <p className="text-[11px] text-slate-500">
+                  {fmtSize(file.size)} · {file.type || "Excel"} · siap diperiksa
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={locked}
+                onClick={() => pickFile(null)}
+                className="rounded-lg p-1.5 text-slate-400 transition hover:bg-red-50 hover:text-red-500 disabled:opacity-40"
+                aria-label="Hapus pilihan file"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
+          {/* dropzone */}
+          <label
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              pickFile(e.dataTransfer.files?.[0] ?? null);
+            }}
+            className={
+              "flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-4 py-10 text-center transition-all " +
+              (dragging
+                ? "scale-[1.01] border-emerald-500 bg-emerald-50/60"
+                : file
+                ? "border-emerald-300 bg-emerald-50/40"
+                : "border-slate-300 bg-slate-50/60 hover:border-slate-400 hover:bg-slate-100/60")
+            }
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".xlsx,.xls"
+              className="hidden"
+              onChange={(e) => pickFile(e.target.files?.[0] ?? null)}
+            />
+            <UploadCloud
+              className={
+                "h-11 w-11 " +
+                (dragging ? "floaty text-emerald-500" : file ? "text-emerald-500" : "text-slate-300")
+              }
+            />
+            <p className="mt-2.5 text-sm font-bold text-slate-700">
+              Tarik file Excel ke sini
+            </p>
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              atau klik untuk memilih file (.xlsx / .xls)
+            </p>
+          </label>
+
+          {/* tombol unggah */}
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.98 }}
+            onClick={doUpload}
+            disabled={!siap || !file || locked}
+            className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-500 py-3.5 text-sm font-extrabold text-white shadow-lg shadow-emerald-600/25 transition hover:from-emerald-700 hover:to-teal-600 disabled:cursor-not-allowed disabled:from-slate-300 disabled:to-slate-300 disabled:shadow-none"
+          >
+            {locked ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Mengunggah… {pct}%
+              </>
+            ) : (
+              <>
+                <Zap className="h-4 w-4" />
+                Unggah &amp; Periksa
+              </>
+            )}
+          </motion.button>
+          {!siap && (
+            <p className="mt-2 text-center text-[11px] font-semibold text-amber-600">
+              Pilih ULP dan BLTH dulu di Langkah 1 untuk membuka tombol unggah.
+            </p>
+          )}
+
+          {/* progres */}
+          {phase === "uploading" && (
+            <div className="mt-4">
+              <div className="flex items-center justify-between text-xs font-bold">
+                <span className="text-slate-600">
+                  {pct < 100 ? "Mengunggah file…" : "Memeriksa format & menyimpan…"}
+                </span>
+                <span className="text-emerald-700">{pct < 100 ? `${pct}%` : "sebentar…"}</span>
+              </div>
+              <div className="p-track mt-2">
+                {pct < 100 ? (
+                  <div className="p-fill" style={{ width: `${pct}%` }} />
+                ) : (
+                  <div className="p-shim" />
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* hasil sukses */}
+          {phase === "done" && result?.ok && (
+            <div className="mt-5 rounded-2xl bg-emerald-50/70 p-4 ring-1 ring-emerald-200">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
+                <p className="text-sm font-extrabold text-emerald-800">
+                  Berhasil — {nf.format(result.rowCount ?? 0)} baris tersimpan
+                </p>
+              </div>
+              <p className="mt-1 text-[11px] text-emerald-700">
+                {ulpName} ({ulp}) · BLTH {blth} · {(durasi / 1000).toFixed(1)} detik
+              </p>
+              {(result.issues ?? []).length > 0 && (
+                <ul className="mt-2 space-y-1 rounded-xl bg-white/70 p-2.5">
+                  {(result.issues ?? []).map((s, i) => (
+                    <li key={i} className="flex gap-1.5 text-[11px] leading-snug text-amber-700">
+                      <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                      {s}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {(result.preview ?? []).length > 0 && (
+                <details className="mt-2.5">
+                  <summary className="cursor-pointer text-[11px] font-bold text-emerald-800">
+                    Lihat pratinjau data ({result.preview?.length} baris pertama)
+                  </summary>
+                  <div className="mt-2 max-h-44 overflow-auto rounded-xl bg-white ring-1 ring-slate-200">
+                    <table className="w-full text-[10px]">
+                      <thead>
+                        <tr className="bg-slate-100 text-left">
+                          {(result.preview ?? [])
+                            .slice(0, 1)
+                            .map((row) =>
+                              Object.keys(row)
+                                .slice(0, 8)
+                                .map((k) => (
+                                  <th
+                                    key={k}
+                                    className="whitespace-nowrap px-2 py-1 font-bold text-slate-600"
+                                  >
+                                    {k}
+                                  </th>
+                                ))
+                            )}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(result.preview ?? []).slice(0, 6).map((row, ri) => (
+                          <tr key={ri} className="border-t border-slate-100">
+                            {Object.values(row)
+                              .slice(0, 8)
+                              .map((v, ci) => (
+                                <td key={ci} className="whitespace-nowrap px-2 py-1 text-slate-600">
+                                  {String(v).slice(0, 18)}
+                                </td>
+                              ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </details>
+              )}
+            </div>
+          )}
+
+          {/* hasil gagal */}
+          {phase === "error" && result && (
+            <div className="mt-5 rounded-2xl bg-red-50 p-4 ring-1 ring-red-200">
+              <div className="flex items-center gap-2">
+                <XCircle className="h-5 w-5 shrink-0 text-red-600" />
+                <p className="text-sm font-extrabold text-red-700">Upload gagal</p>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-red-700">{result.error}</p>
+            </div>
+          )}
+        </div>
+
+        {/* kartu kanan: standar file */}
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 lg:col-span-2">
+          <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+            <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+            Standar File Sorek
+          </h3>
+          <p className="mt-2 text-xs leading-relaxed text-slate-500">
+            Sheet pertama file Excel wajib memuat kolom-kolom berikut (nama
+            kolom sama seperti template):
+          </p>
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {["BLTH", "IDPEL", "TARIP / TARIF", "DAYA", "JAMNYALA", "PEMKWH"].map((c) => (
+              <span
+                key={c}
+                className="rounded-lg bg-slate-900 px-2 py-1 font-mono text-[10px] font-bold text-white"
+              >
+                {c}
+              </span>
+            ))}
+          </div>
+
+          <a
+            href="/templates/template-sorek.xlsx"
+            download
+            className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl border-2 border-dashed border-emerald-300 bg-emerald-50/50 py-3 text-xs font-extrabold text-emerald-700 transition hover:border-emerald-500 hover:bg-emerald-50"
+          >
+            <FileDown className="h-4 w-4" />
+            Unduh Template Excel Standar
+          </a>
+
+          <ul className="mt-4 space-y-2 text-[11px] leading-relaxed text-slate-500">
+            <li className="flex gap-2">
+              <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-emerald-500" />
+              BLTH pada file harus sama dengan pilihan BLTH di Langkah 1 (atau satu bulan sebelumnya).
+            </li>
+            <li className="flex gap-2">
+              <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-emerald-500" />
+              IDPEL kosong atau duplikat akan dilaporkan sebagai peringatan.
+            </li>
+            <li className="flex gap-2">
+              <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-emerald-500" />
+              Maksimal 50.000 baris data per file.
+            </li>
+          </ul>
+        </div>
+      </motion.section>
+
+      {/* ================= STATISTIK ================= */}
+      <section className="mt-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <StatCard
+          icon={Database}
+          label="Total Upload"
+          value={<CountUp value={stats.totalUpload} />}
+          hint="100 riwayat terakhir"
+          accent="bg-slate-900 text-white"
+          delay={0.1}
+        />
+        <StatCard
+          icon={Zap}
+          label="Total Baris Data"
+          value={<CountUp value={stats.totalBaris} />}
+          hint="akumulasi baris tersimpan"
+          accent="bg-emerald-100 text-emerald-700"
+          delay={0.16}
+        />
+        <StatCard
+          icon={MapPin}
+          label="ULP Terdata"
+          value={
+            <>
+              <CountUp value={stats.ulpAktif} />
+              <span className="text-slate-400"> / 5</span>
+            </>
+          }
+          hint="unit dengan data terunggah"
+          accent="bg-sky-100 text-sky-700"
+          delay={0.22}
+        />
+        <StatCard
+          icon={CalendarDays}
+          label="Upload Bulan Ini"
+          value={<CountUp value={stats.blthIni} />}
+          hint={blthLabel(months[0]?.value ?? "")}
+          accent="bg-amber-100 text-amber-700"
+          delay={0.28}
+        />
       </section>
 
-      {/* ================= RIWAYAT ================= */}
-      <section className="mt-10">
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-bold text-slate-800">Riwayat Upload Terbaru</h2>
-          <button
-            onClick={refreshHistory}
-            className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
-          >
-            {loadingHistory ? "Memuat..." : "Muat ulang"}
-          </button>
-        </div>
-        <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
-          <table className="w-full min-w-[640px] text-left text-xs">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
-                <th className="px-4 py-3">Waktu</th>
-                <th className="px-4 py-3">Jenis</th>
-                <th className="px-4 py-3">ULP</th>
-                <th className="px-4 py-3">BLTH</th>
-                <th className="px-4 py-3">Nama File</th>
-                <th className="px-4 py-3 text-right">Jumlah Baris</th>
-              </tr>
-            </thead>
-            <tbody>
-              {history.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
-                    Belum ada data upload. Mulai dari pilih ULP dan BLTH di atas.
-                  </td>
+      {/* ================= RIWAYAT + GRAFIK ================= */}
+      <section className="mt-6 grid gap-6 lg:grid-cols-5">
+        {/* riwayat */}
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 lg:col-span-3">
+          <div className="mb-4 flex items-center justify-between">
+            <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+              <Database className="h-4 w-4 text-slate-600" />
+              Riwayat Upload Terbaru
+            </h3>
+            <button
+              type="button"
+              onClick={refreshHistory}
+              className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 transition hover:bg-slate-50"
+            >
+              <RefreshCw className={"h-3.5 w-3.5 " + (loadingHistory ? "animate-spin" : "")} />
+              {loadingHistory ? "Memuat…" : "Muat ulang"}
+            </button>
+          </div>
+
+          {dbError && (
+            <div className="mb-3 flex gap-2 rounded-xl bg-amber-50 p-3 ring-1 ring-amber-200">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <p className="text-[11px] leading-relaxed text-amber-800">
+                Riwayat belum dapat dimuat: {dbError}. Pastikan tabel
+                <span className="font-mono font-bold"> dpm_uploads </span>
+                sudah dibuat di Supabase (jalankan sql/supabase-dpm-uploads.sql
+                di SQL Editor) dan Environment Variables sudah benar.
+              </p>
+            </div>
+          )}
+
+          <div className="overflow-x-auto rounded-xl border border-slate-200">
+            <table className="w-full min-w-[560px] text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
+                  <th className="px-4 py-3">Waktu</th>
+                  <th className="px-4 py-3">ULP</th>
+                  <th className="px-4 py-3">BLTH</th>
+                  <th className="px-4 py-3">Nama File</th>
+                  <th className="px-4 py-3 text-right">Jumlah Baris</th>
                 </tr>
-              )}
-              {history.map((h) => (
-                <tr key={h.id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50">
-                  <td className="whitespace-nowrap px-4 py-2.5 text-slate-600">
-                    {new Date(h.uploaded_at).toLocaleString("id-ID")}
-                  </td>
-                  <td className="px-4 py-2.5">
-                    <span
-                      className={
-                        "rounded-full px-2 py-0.5 text-[10px] font-bold " +
-                        (h.jenis === "MCR"
-                          ? "bg-blue-100 text-blue-700"
-                          : h.jenis === "PEC"
-                          ? "bg-amber-100 text-amber-700"
-                          : "bg-emerald-100 text-emerald-700")
-                      }
+              </thead>
+              <tbody>
+                {loadingHistory && history.length === 0 &&
+                  [1, 2, 3, 4, 5].map((i) => (
+                    <tr key={i} className="border-b border-slate-100 last:border-0">
+                      {[1, 2, 3, 4, 5].map((c) => (
+                        <td key={c} className="px-4 py-3">
+                          <div className="h-3 animate-pulse rounded bg-slate-100" />
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                {!loadingHistory && history.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-10 text-center">
+                      <UploadCloud className="mx-auto h-8 w-8 text-slate-300" />
+                      <p className="mt-2 text-sm font-bold text-slate-500">
+                        Belum ada data upload
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-slate-400">
+                        Mulai dari pilih ULP dan BLTH di Langkah 1, lalu unggah file Sorek.
+                      </p>
+                    </td>
+                  </tr>
+                )}
+                {history.map((h) => {
+                  const ulpLabel = ULP_OPTIONS.find((u) => u.code === h.ulp)?.name;
+                  return (
+                    <tr
+                      key={h.id}
+                      className="border-b border-slate-100 transition last:border-0 hover:bg-slate-50/80"
                     >
-                      {h.jenis}
-                    </span>
-                  </td>
-                  <td className="px-4 py-2.5 font-semibold text-slate-700">{h.ulp}</td>
-                  <td className="px-4 py-2.5 text-slate-600">{h.blth}</td>
-                  <td className="max-w-[260px] truncate px-4 py-2.5 text-slate-500">
-                    {h.filename ?? "-"}
-                  </td>
-                  <td className="px-4 py-2.5 text-right font-bold text-slate-700">
-                    {h.row_count ?? "-"}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                      <td className="whitespace-nowrap px-4 py-2.5 text-slate-500">
+                        {new Date(h.uploaded_at).toLocaleString("id-ID")}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2.5">
+                        <span className="font-bold text-slate-700">{h.ulp}</span>
+                        {ulpLabel && (
+                          <span className="text-slate-400"> · {ulpLabel}</span>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2.5 text-slate-600">
+                        {blthLabel(h.blth)}
+                      </td>
+                      <td className="max-w-[220px] truncate px-4 py-2.5 text-slate-500">
+                        {h.filename ?? "-"}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-extrabold text-slate-700">
+                        {h.row_count != null ? nf.format(h.row_count) : "-"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* grafik */}
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 lg:col-span-2">
+          <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+            <BarChart3 className="h-4 w-4 text-emerald-600" />
+            Sebaran Baris Data per ULP
+          </h3>
+          <p className="mt-1 text-[11px] text-slate-400">
+            Agregat dari 100 upload terakhir
+          </p>
+          {stats.totalBaris === 0 ? (
+            <div className="flex h-64 flex-col items-center justify-center text-center">
+              <BarChart3 className="h-10 w-10 text-slate-300" />
+              <p className="mt-3 text-sm font-bold text-slate-500">
+                Belum ada data untuk digrafikkan
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-400">
+                Grafik akan tampil setelah unggahan pertama tersimpan.
+              </p>
+            </div>
+          ) : (
+            <div className="mt-3 h-64">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={chartData} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="gradBar" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#10b981" />
+                      <stop offset="100%" stopColor="#0d9488" />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
+                  <XAxis
+                    dataKey="ulp"
+                    interval={0}
+                    tick={{ fontSize: 10, fill: "#64748b" }}
+                    axisLine={{ stroke: "#cbd5e1" }}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    tick={{ fontSize: 10, fill: "#64748b" }}
+                    axisLine={false}
+                    tickLine={false}
+                    tickFormatter={(v: number) => (v >= 1000 ? `${Math.round(v / 1000)}rb` : `${v}`)}
+                  />
+                  <Tooltip
+                    cursor={{ fill: "rgba(16,185,129,0.07)" }}
+                    contentStyle={{
+                      borderRadius: 12,
+                      border: "1px solid #e2e8f0",
+                      boxShadow: "0 8px 24px rgba(15,23,42,0.08)",
+                      fontSize: 12,
+                    }}
+                    formatter={(value) => [nf.format(Number(value)), "Baris data"]}
+                    labelFormatter={(label) => `ULP ${label}`}
+                  />
+                  <Bar dataKey="baris" fill="url(#gradBar)" radius={[6, 6, 0, 0]} maxBarSize={34} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
         </div>
       </section>
+
+      {/* animasi & efek css halaman ini */}
+      <style>{`
+@keyframes auroraDrift {
+  0% { transform: translate(0, 0) scale(1); }
+  50% { transform: translate(48px, -36px) scale(1.18); }
+  100% { transform: translate(-36px, 24px) scale(0.92); }
+}
+@keyframes floatY {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-7px); }
+}
+@keyframes shimmerBar {
+  0% { background-position: -1.5rem 0; }
+  100% { background-position: 1.5rem 0; }
+}
+.aurora { position: absolute; border-radius: 9999px; filter: blur(64px); will-change: transform; }
+.aurora-1 { width: 20rem; height: 20rem; background: rgba(59, 110, 247, 0.45); animation: auroraDrift 16s ease-in-out infinite alternate; }
+.aurora-2 { width: 16rem; height: 16rem; background: rgba(16, 185, 129, 0.32); animation: auroraDrift 19s ease-in-out infinite alternate-reverse; }
+.aurora-3 { width: 14rem; height: 14rem; background: rgba(56, 189, 248, 0.32); animation: auroraDrift 22s ease-in-out infinite alternate; }
+.dotgrid {
+  background-image: radial-gradient(circle at 1px 1px, rgba(255,255,255,0.13) 1px, transparent 0);
+  background-size: 22px 22px;
+}
+.floaty { animation: floatY 3.2s ease-in-out infinite; }
+.p-track { height: 0.625rem; border-radius: 9999px; background: #f1f5f9; overflow: hidden; }
+.p-fill { height: 100%; border-radius: 9999px; background: linear-gradient(90deg, #10b981, #0d9488); transition: width 0.35s ease; }
+.p-shim {
+  height: 100%; width: 100%; border-radius: 9999px;
+  background: linear-gradient(90deg, #e2e8f0 25%, #a7f3d0 50%, #e2e8f0 75%);
+  background-size: 1.5rem 100%;
+  animation: shimmerBar 1s linear infinite;
+}
+`}</style>
+
+      {/* notifikasi toast */}
+      <Toaster position="top-right" richColors closeButton />
     </div>
   );
 }

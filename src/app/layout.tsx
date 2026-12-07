@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "CEK DPM · Evaluasi Billing",
+  title: "CEK DPM · Evaluasi Billing — UP3 Banyuwangi",
   description:
-    "Aplikasi evaluasi billing pelanggan — UP3 Banyuwangi, ULP Muncar.",
+    "Pusat upload Sorek untuk evaluasi billing pelanggan — UP3 Banyuwangi (5 ULP).",
 };
 
 export default function RootLayout({
@@ -34,12 +34,16 @@ export default function RootLayout({
               <p className="truncate text-[11px] font-medium text-slate-500">
                 UP3 Banyuwangi
                 <span className="mx-1 text-slate-300">|</span>
-                ULP Muncar
+                Pusat Upload Sorek
               </p>
             </div>
 
-            {/* Menu kanan */}
-            <nav className="ml-auto flex items-center gap-1">
+            {/* Status & menu kanan */}
+            <nav className="ml-auto flex items-center gap-2 sm:gap-3">
+              <span className="hidden items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200 sm:inline-flex">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                Sistem Aktif
+              </span>
               <a
                 href="/"
                 className="rounded-lg px-3 py-1.5 text-sm font-semibold text-slate-600 transition hover:bg-blue-50 hover:text-blue-700"
@@ -70,7 +74,8 @@ export default function RootLayout({
               CEK DPM · Evaluasi Billing Pelanggan
             </p>
             <p className="text-[11px] text-slate-400">
-              UP3 Banyuwangi — ULP Muncar (51672) · Aplikasi internal
+              UP3 Banyuwangi — Melayani 5 ULP: Banyuwangi Kota, Rogojampi,
+              Muncar, Genteng, Jajag · Aplikasi internal
             </p>
           </div>
         </footer>

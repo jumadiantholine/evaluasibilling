@@ -6,23 +6,13 @@ export const dynamic = "force-dynamic";
 
 /* ============================================================
    API UPLOAD CENTER - CEK DPM Evaluasi Billing
-   POST : upload file MCR / PEC / SOREK (dengan ulp + blth)
-   GET  : riwayat upload terbaru
+   POST : upload file Sorek (dengan ulp + blth)
+   GET  : riwayat upload terbaru (100 data)
    ============================================================ */
 
 const ULP_VALID = ["51670", "51671", "51672", "51673", "51675"];
 
-const REQUIRED: Record<string, string[]> = {
-  MCR: [
-    "BLTH", "IDPEL", "NOPEL", "NAMA", "UNITAP", "UNITUP",
-    "KODEPOSTING", "KDKELOMPOK", "KDPROSES", "KDDK", "TARIF", "DAYA",
-  ],
-  PEC: [
-    "BLTH", "IDPEL", "NOPEL", "NAMA", "UNITAP", "UNITUP",
-    "KODEPOSTING", "KDKELOMPOK", "KDPROSES", "KDDK", "TARIF", "DAYA",
-  ],
-  SOREK: ["BLTH", "IDPEL", "DAYA", "JAMNYALA", "PEMKWH"], // + TARIP/TARIF
-};
+const REQUIRED = ["BLTH", "IDPEL", "DAYA", "JAMNYALA", "PEMKWH"]; // + TARIP/TARIF
 
 function norm(v: unknown): string {
   return String(v ?? "").trim().toUpperCase();
@@ -74,8 +64,14 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
-    if (!(jenis in REQUIRED)) {
-      return NextResponse.json({ ok: false, error: "Jenis upload tidak dikenal." }, { status: 400 });
+    if (jenis !== "SOREK") {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "Jenis upload tidak dikenal. Aplikasi ini hanya menerima file Sorek.",
+        },
+        { status: 400 }
+      );
     }
     if (!(file instanceof File)) {
       return NextResponse.json(
@@ -91,13 +87,20 @@ export async function POST(req: NextRequest) {
       wb = XLSX.read(buf, { type: "buffer" });
     } catch {
       return NextResponse.json(
-        { ok: false, error: "File tidak dapat dibaca. Pastikan file Excel (.xlsx/.xls) yang valid." },
+        {
+          ok: false,
+          error:
+            "File tidak dapat dibaca. Pastikan file Excel (.xlsx/.xls) yang valid.",
+        },
         { status: 400 }
       );
     }
     const ws = wb.Sheets[wb.SheetNames[0]];
     if (!ws) {
-      return NextResponse.json({ ok: false, error: "File tidak berisi sheet data." }, { status: 400 });
+      return NextResponse.json(
+        { ok: false, error: "File tidak berisi sheet data." },
+        { status: 400 }
+      );
     }
 
     const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, {
@@ -106,29 +109,28 @@ export async function POST(req: NextRequest) {
     });
     if (rows.length === 0) {
       return NextResponse.json(
-        { ok: false, error: "Sheet pertama kosong — tidak ada baris data. Unduh template standar dan isi mulai baris 2." },
+        {
+          ok: false,
+          error:
+            "Sheet pertama kosong — tidak ada baris data. Unduh template standar dan isi mulai baris 2.",
+        },
         { status: 400 }
       );
     }
 
     /* --- cek kolom standar --- */
     const headers = Object.keys(rows[0]).map(norm);
-    const required = REQUIRED[jenis];
-    let missing = required.filter((r) => !headers.includes(r));
-    if (jenis === "SOREK") {
-      // kolom tarif boleh bernama TARIP (standar export sorek) atau TARIF
-      if (!headers.includes("TARIP") && !headers.includes("TARIF")) {
-        missing.push("TARIP");
-      }
+    let missing = REQUIRED.filter((r) => !headers.includes(r));
+    // kolom tarif boleh bernama TARIP (standar export sorek) atau TARIF
+    if (!headers.includes("TARIP") && !headers.includes("TARIF")) {
+      missing.push("TARIP");
     }
     if (missing.length > 0) {
       return NextResponse.json(
         {
           ok: false,
           error:
-            "File TIDAK SESUAI format standar " +
-            jenis +
-            ". Kolom wajib tidak ditemukan: " +
+            "File TIDAK SESUAI format standar Sorek. Kolom wajib tidak ditemukan: " +
             missing.join(", ") +
             ". Unduh template Excel standar dari halaman (tombol 'Unduh Template'), isi sesuai kolom template, lalu upload ulang.",
         },
@@ -145,8 +147,7 @@ export async function POST(req: NextRequest) {
 
     const blthKey = col("BLTH");
     if (blthKey) {
-      const allowed = new Set<string>([blth]);
-      if (jenis === "SOREK") allowed.add(prevBlth(blth));
+      const allowed = new Set<string>([blth, prevBlth(blth)]);
       const nyelisih = rows.filter(
         (r) => !allowed.has(String(r[blthKey] ?? "").trim())
       ).length;
@@ -157,21 +158,11 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    if (jenis === "MCR" || jenis === "PEC") {
-      const unitKey = col("UNITUP");
-      if (unitKey) {
-        const beda = rows.filter((r) => String(r[unitKey] ?? "").trim() !== ulp).length;
-        if (beda > 0) {
-          issues.push(
-            `${beda} baris berisi UNITUP tidak sama dengan ULP terpilih (${ulp}). File mungkin bukan milik ULP ini.`
-          );
-        }
-      }
-    }
-
     const idpelKey = col("IDPEL");
     if (idpelKey) {
-      const kosong = rows.filter((r) => String(r[idpelKey] ?? "").trim() === "").length;
+      const kosong = rows.filter(
+        (r) => String(r[idpelKey] ?? "").trim() === ""
+      ).length;
       if (kosong > 0) issues.push(`${kosong} baris tidak berisi IDPEL.`);
       const seen = new Set<string>();
       let dup = 0;
@@ -187,7 +178,9 @@ export async function POST(req: NextRequest) {
     const MAX_ROWS = 50000;
     const disimpan = rows.slice(0, MAX_ROWS);
     if (rows.length > MAX_ROWS) {
-      issues.push(`File berisi ${rows.length} baris; hanya ${MAX_ROWS} baris pertama disimpan.`);
+      issues.push(
+        `File berisi ${rows.length} baris; hanya ${MAX_ROWS} baris pertama disimpan.`
+      );
     }
 
     const supabase = getSupabase();
@@ -249,7 +242,7 @@ export async function GET() {
       .from("dpm_uploads")
       .select("id, ulp, blth, jenis, filename, row_count, uploaded_at")
       .order("id", { ascending: false })
-      .limit(20);
+      .limit(100);
     if (error) {
       return NextResponse.json({ ok: false, data: [], error: String(error.message) });
     }
