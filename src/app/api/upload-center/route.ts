@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 
 const ULP_VALID = ["51670", "51671", "51672", "51673", "51675"];
 
-const REQUIRED = ["BLTH", "IDPEL", "DAYA", "JAMNYALA", "PEMKWH"]; // + TARIP/TARIF
+const REQUIRED = ["BLTH", "IDPEL", "DAYA", "JAMNYALA", "PEMKWH"]; // + TARIF
 
 function norm(v: unknown): string {
   return String(v ?? "").trim().toUpperCase();
@@ -121,9 +121,13 @@ export async function POST(req: NextRequest) {
     /* --- cek kolom standar --- */
     const headers = Object.keys(rows[0]).map(norm);
     let missing = REQUIRED.filter((r) => !headers.includes(r));
-    // kolom tarif boleh bernama TARIP (standar export sorek) atau TARIF
-    if (!headers.includes("TARIP") && !headers.includes("TARIF")) {
-      missing.push("TARIP");
+    // kolom tarif: cukup TARIF. Jika file export lama memakai TARIP,
+    // tetap diterima dan otomatis diubah menjadi TARIF saat disimpan.
+    const tarifActual =
+      Object.keys(rows[0]).find((k) => norm(k) === "TARIF") ??
+      Object.keys(rows[0]).find((k) => norm(k) === "TARIP");
+    if (!tarifActual) {
+      missing.push("TARIF");
     }
     if (missing.length > 0) {
       return NextResponse.json(
@@ -172,6 +176,16 @@ export async function POST(req: NextRequest) {
         else if (v) seen.add(v);
       }
       if (dup > 0) issues.push(`${dup} baris IDPEL duplikat terdeteksi.`);
+    }
+
+    /* --- samakan nama kolom tarif menjadi TARIF --- */
+    if (tarifActual && tarifActual !== "TARIF") {
+      for (const r of rows) {
+        if (tarifActual in r) {
+          r["TARIF"] = r[tarifActual];
+          delete r[tarifActual];
+        }
+      }
     }
 
     /* --- simpan ke Supabase --- */

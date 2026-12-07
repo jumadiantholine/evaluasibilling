@@ -20,12 +20,16 @@ import {
   ChevronDown,
   Clock,
   Database,
+  Download,
   FileDown,
   FileSpreadsheet,
+  Filter,
   Info,
   Loader2,
   MapPin,
   RefreshCw,
+  Search,
+  SlidersHorizontal,
   UploadCloud,
   X,
   XCircle,
@@ -124,6 +128,64 @@ type HistoryRow = {
 };
 
 type Phase = "idle" | "uploading" | "done" | "error";
+
+/* ---------- data explorer (filter gaya Excel) ---------- */
+
+type BarisData = {
+  _id: number;
+  ulp: string;
+  blth: string;
+  idpel: string;
+  tarif: string;
+  daya: number;
+  jamnyala: number;
+  pemkwh: number;
+  filename: string | null;
+};
+
+const EXP_COLS = [
+  "ulp", "blth", "idpel", "tarif", "daya", "jamnyala", "pemkwh", "filename",
+] as const;
+type ExpCol = (typeof EXP_COLS)[number];
+
+const EXP_LABEL: Record<ExpCol, string> = {
+  ulp: "ULP",
+  blth: "BLTH",
+  idpel: "IDPEL",
+  tarif: "TARIF",
+  daya: "DAYA",
+  jamnyala: "JAMNYALA",
+  pemkwh: "PEMKWH",
+  filename: "SUMBER",
+};
+
+const EXP_NUM = new Set<string>(["daya", "jamnyala", "pemkwh"]);
+const EXP_MAX_UNIK = 500;
+
+function expVal(r: BarisData, c: ExpCol): string {
+  if (c === "ulp") return r.ulp;
+  if (c === "blth") return r.blth;
+  if (c === "idpel") return r.idpel;
+  if (c === "tarif") return r.tarif;
+  if (c === "daya") return String(r.daya);
+  if (c === "jamnyala") return String(r.jamnyala);
+  if (c === "pemkwh") return String(r.pemkwh);
+  return r.filename ?? "";
+}
+
+function ulpTampil(v: string): string {
+  const nm = ULP_OPTIONS.find((u) => u.code === v)?.name;
+  return nm ? `${v} · ${nm}` : v;
+}
+
+function expTampil(r: BarisData, c: ExpCol): string {
+  const v = expVal(r, c);
+  if (v === "") return "—";
+  if (c === "blth") return blthLabel(v);
+  if (c === "ulp") return ulpTampil(v);
+  if (EXP_NUM.has(c)) return nf.format(Number(v));
+  return v;
+}
 
 /* ---------- upload dengan progress sungguhan (XHR) ---------- */
 
@@ -233,6 +295,17 @@ export default function HomePage() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  /* ---- data explorer (filter gaya Excel) ---- */
+  const [rows, setRows] = useState<BarisData[]>([]);
+  const [loadingRows, setLoadingRows] = useState(false);
+  const [rowsError, setRowsError] = useState<string | null>(null);
+  const [rowsDibatasi, setRowsDibatasi] = useState(false);
+  const [pilihan, setPilihan] = useState<Partial<Record<ExpCol, string[]>>>({});
+  const [bukaCol, setBukaCol] = useState<ExpCol | null>(null);
+  const [panelPos, setPanelPos] = useState({ x: 0, y: 0 });
+  const [cariCol, setCariCol] = useState("");
+  const [maxTampil, setMaxTampil] = useState(100);
+
   /* jam hidup (WIB) */
   useEffect(() => {
     setNow(new Date());
@@ -259,6 +332,36 @@ export default function HomePage() {
   useEffect(() => {
     refreshHistory();
   }, [refreshHistory]);
+
+  /* ambil baris data untuk data explorer */
+  const refreshRows = useCallback(async () => {
+    setLoadingRows(true);
+    try {
+      const res = await fetch("/api/upload-rows", { cache: "no-store" });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        rows?: BarisData[];
+        dibatasi?: boolean;
+        error?: string;
+      };
+      if (json.ok === false && json.error) setRowsError(json.error);
+      else setRowsError(null);
+      setRows(json.rows ?? []);
+      setRowsDibatasi(Boolean(json.dibatasi));
+    } catch {
+      setRowsError("Tidak dapat menghubungi server saat memuat data.");
+    } finally {
+      setLoadingRows(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshRows();
+  }, [refreshRows]);
+
+  useEffect(() => {
+    setMaxTampil(100);
+  }, [pilihan]);
 
   const siap = ulp !== "" && blth !== "";
   const locked = phase === "uploading";
@@ -294,6 +397,7 @@ export default function HomePage() {
           description: `${ulpName ?? ulp} · BLTH ${blth} · ${(ms / 1000).toFixed(1)} detik`,
         });
         refreshHistory();
+        refreshRows();
       } else {
         setPhase("error");
         setResult(json);
@@ -307,6 +411,68 @@ export default function HomePage() {
       });
       toast.error("Upload gagal", { description: "Koneksi ke server terputus." });
     }
+  }
+
+  /* ---------- data explorer: interaksi filter ---------- */
+
+  function toggleNilai(c: ExpCol, v: string) {
+    setPilihan((p) => {
+      const cur = p[c] ?? [];
+      const nxt = cur.includes(v) ? cur.filter((x) => x !== v) : [...cur, v];
+      const q = { ...p };
+      if (nxt.length === 0) delete q[c];
+      else q[c] = nxt;
+      return q;
+    });
+  }
+
+  function hapusFilterCol(c: ExpCol) {
+    setPilihan((p) => {
+      const q = { ...p };
+      delete q[c];
+      return q;
+    });
+  }
+
+  function resetFilter() {
+    setPilihan({});
+    setCariCol("");
+    setBukaCol(null);
+  }
+
+  function bukaPanel(c: ExpCol, e: React.MouseEvent<HTMLButtonElement>) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = Math.max(8, Math.min(rect.left, window.innerWidth - 252));
+    let y = rect.bottom + 6;
+    if (y + 400 > window.innerHeight) y = Math.max(8, rect.top - 406);
+    setPanelPos({ x, y });
+    setCariCol("");
+    setBukaCol(c);
+  }
+
+  function eksporCsv() {
+    const head = ["ULP", "BLTH", "IDPEL", "TARIF", "DAYA", "JAMNYALA", "PEMKWH", "SUMBER"];
+    const esc = (s: unknown) => `"${String(s ?? "").replace(/"/g, '""')}"`;
+    const lines = [head.join(";")];
+    for (const r of barisTersaring) {
+      lines.push(
+        [r.ulp, r.blth, r.idpel, r.tarif, r.daya, r.jamnyala, r.pemkwh, r.filename ?? ""]
+          .map(esc)
+          .join(";")
+      );
+    }
+    const blob = new Blob(["\uFEFF" + lines.join("\r\n")], {
+      type: "text/csv;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `data-sorek-terfilter-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success("CSV berhasil diekspor", {
+      description: `${nf.format(barisTersaring.length)} baris hasil filter`,
+    });
   }
 
   /* ---------- statistik & grafik dari riwayat ---------- */
@@ -328,6 +494,43 @@ export default function HomePage() {
       })),
     [history]
   );
+
+  /* ---------- data explorer: turunan data ---------- */
+  const unik = useMemo(() => {
+    const out: Partial<Record<ExpCol, { v: string; n: number }[]>> = {};
+    for (const c of EXP_COLS) {
+      const hitung = new Map<string, number>();
+      for (const r of rows) {
+        const v = expVal(r, c);
+        hitung.set(v, (hitung.get(v) ?? 0) + 1);
+      }
+      const arr = Array.from(hitung.entries()).map(([v, n]) => ({ v, n }));
+      if (EXP_NUM.has(c)) arr.sort((a, b) => Number(a.v) - Number(b.v));
+      else arr.sort((a, b) => a.v.localeCompare(b.v, "id"));
+      out[c] = arr;
+    }
+    return out;
+  }, [rows]);
+
+  const barisTersaring = useMemo(
+    () =>
+      rows.filter((r) =>
+        (Object.keys(pilihan) as ExpCol[]).every((c) => {
+          const sel = pilihan[c];
+          if (!sel || sel.length === 0) return true;
+          return sel.includes(expVal(r, c));
+        })
+      ),
+    [rows, pilihan]
+  );
+
+  const listPanel = useMemo(() => {
+    if (!bukaCol) return [];
+    const arr = unik[bukaCol] ?? [];
+    const q = cariCol.trim().toLowerCase();
+    const hasil = q ? arr.filter((x) => x.v.toLowerCase().includes(q)) : arr;
+    return hasil.slice(0, EXP_MAX_UNIK);
+  }, [bukaCol, unik, cariCol]);
 
   return (
     <div className="pb-16">
@@ -708,7 +911,7 @@ export default function HomePage() {
             kolom sama seperti template):
           </p>
           <div className="mt-3 flex flex-wrap gap-1.5">
-            {["BLTH", "IDPEL", "TARIP / TARIF", "DAYA", "JAMNYALA", "PEMKWH"].map((c) => (
+            {["BLTH", "IDPEL", "TARIF", "DAYA", "JAMNYALA", "PEMKWH"].map((c) => (
               <span
                 key={c}
                 className="rounded-lg bg-slate-900 px-2 py-1 font-mono text-[10px] font-bold text-white"
@@ -944,6 +1147,270 @@ export default function HomePage() {
             </div>
           )}
         </div>
+      </section>
+
+      {/* ================= DATA EXPLORER — FILTER GAYA EXCEL ================= */}
+      <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+            <SlidersHorizontal className="h-4 w-4 text-sky-600" />
+            Data Explorer — Filter Gaya Excel
+          </h3>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={refreshRows}
+              className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 transition hover:bg-slate-50"
+            >
+              <RefreshCw className={"h-3.5 w-3.5 " + (loadingRows ? "animate-spin" : "")} />
+              {loadingRows ? "Memuat…" : "Muat ulang"}
+            </button>
+            <button
+              type="button"
+              onClick={eksporCsv}
+              disabled={barisTersaring.length === 0}
+              className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Ekspor CSV
+            </button>
+          </div>
+        </div>
+        <p className="text-[11px] leading-relaxed text-slate-400">
+          Gabungan seluruh baris dari 30 upload terakhir. Klik ikon filter pada
+          judul kolom untuk memilih nilai seperti AutoFilter Excel — hasil
+          langsung tersaring dan bisa diekspor ke CSV.
+        </p>
+
+        {rowsError && (
+          <div className="mt-3 flex gap-2 rounded-xl bg-amber-50 p-3 ring-1 ring-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <p className="text-[11px] leading-relaxed text-amber-800">
+              Data explorer belum dapat dimuat: {rowsError}
+            </p>
+          </div>
+        )}
+
+        {/* chip filter aktif */}
+        {Object.keys(pilihan).length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-1.5">
+            {(Object.keys(pilihan) as ExpCol[]).map((c) => (
+              <span
+                key={c}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-2.5 py-1 text-[10px] font-bold text-white"
+              >
+                {EXP_LABEL[c]}: {(pilihan[c] ?? []).length} nilai
+                <button
+                  type="button"
+                  onClick={() => hapusFilterCol(c)}
+                  className="rounded-full bg-white/20 px-1 text-[11px] leading-none hover:bg-white/40"
+                  aria-label={`Hapus filter ${EXP_LABEL[c]}`}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+            <button
+              type="button"
+              onClick={resetFilter}
+              className="rounded-lg border border-slate-200 px-2.5 py-1 text-[10px] font-bold text-slate-600 transition hover:bg-slate-50"
+            >
+              Reset semua filter
+            </button>
+          </div>
+        )}
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-slate-500">
+          <span>
+            Menampilkan{" "}
+            <b className="text-slate-700">
+              {nf.format(Math.min(maxTampil, barisTersaring.length))}
+            </b>{" "}
+            dari <b className="text-slate-700">{nf.format(barisTersaring.length)}</b>{" "}
+            baris terfilter · total <b className="text-slate-700">{nf.format(rows.length)}</b> baris
+          </span>
+          {rowsDibatasi && (
+            <span className="text-amber-600">Dibatasi 30.000 baris terbaru</span>
+          )}
+        </div>
+
+        <div className="mt-2 overflow-x-auto rounded-xl border border-slate-200">
+          <table className="w-full min-w-[820px] text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
+                {EXP_COLS.map((c) => {
+                  const aktif = (pilihan[c] ?? []).length;
+                  return (
+                    <th key={c} className="px-3 py-2.5">
+                      <button
+                        type="button"
+                        onClick={(e) => bukaPanel(c, e)}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 font-bold transition hover:bg-slate-200/70"
+                      >
+                        {EXP_LABEL[c]}
+                        {aktif > 0 && (
+                          <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[9px] font-extrabold text-white">
+                            {aktif}
+                          </span>
+                        )}
+                        <Filter
+                          className={"h-3 w-3 " + (aktif > 0 ? "text-emerald-600" : "text-slate-400")}
+                        />
+                      </button>
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {loadingRows && rows.length === 0 &&
+                [1, 2, 3, 4, 5].map((i) => (
+                  <tr key={i} className="border-b border-slate-100 last:border-0">
+                    {EXP_COLS.map((c) => (
+                      <td key={c} className="px-3 py-3">
+                        <div className="h-3 animate-pulse rounded bg-slate-100" />
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              {!loadingRows && rows.length === 0 && (
+                <tr>
+                  <td colSpan={EXP_COLS.length} className="px-4 py-10 text-center">
+                    <FileSpreadsheet className="mx-auto h-8 w-8 text-slate-300" />
+                    <p className="mt-2 text-sm font-bold text-slate-500">
+                      Belum ada baris data
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-400">
+                      Menu filter gaya Excel akan aktif setelah file Sorek pertama diunggah.
+                    </p>
+                  </td>
+                </tr>
+              )}
+              {!loadingRows && rows.length > 0 && barisTersaring.length === 0 && (
+                <tr>
+                  <td colSpan={EXP_COLS.length} className="px-4 py-8 text-center text-xs font-semibold text-slate-400">
+                    Tidak ada baris yang cocok dengan filter — tekan “Reset semua filter” untuk mengulang.
+                  </td>
+                </tr>
+              )}
+              {barisTersaring.slice(0, maxTampil).map((r, i) => (
+                <tr
+                  key={`${r._id}-${r.idpel}-${i}`}
+                  className="border-b border-slate-100 transition last:border-0 hover:bg-emerald-50/40"
+                >
+                  {EXP_COLS.map((c) => (
+                    <td
+                      key={c}
+                      className={
+                        "whitespace-nowrap px-3 py-2 " +
+                        (EXP_NUM.has(c)
+                          ? "text-right tabular-nums text-slate-700"
+                          : "text-slate-600")
+                      }
+                    >
+                      {c === "idpel" ? (
+                        <span className="font-mono">{expTampil(r, c)}</span>
+                      ) : (
+                        expTampil(r, c)
+                      )}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {barisTersaring.length > maxTampil && (
+          <button
+            type="button"
+            onClick={() => setMaxTampil((m) => m + 200)}
+            className="mt-3 w-full rounded-xl border border-slate-200 py-2.5 text-xs font-bold text-slate-600 transition hover:bg-slate-50"
+          >
+            Tampilkan 200 baris lagi (sisa {nf.format(barisTersaring.length - maxTampil)})
+          </button>
+        )}
+
+        {/* panel filter (posisi tetap, gaya AutoFilter Excel) */}
+        {bukaCol && (
+          <>
+            <div className="fixed inset-0 z-40" onClick={() => setBukaCol(null)} />
+            <div
+              className="fixed z-50 w-60 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-2xl shadow-slate-900/25"
+              style={{ left: panelPos.x, top: panelPos.y }}
+            >
+              <p className="px-1 pb-1.5 text-[10px] font-extrabold uppercase tracking-wide text-slate-400">
+                Filter {EXP_LABEL[bukaCol]}
+              </p>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  autoFocus
+                  value={cariCol}
+                  onChange={(e) => setCariCol(e.target.value)}
+                  placeholder="Cari nilai…"
+                  className="w-full rounded-lg border border-slate-200 py-1.5 pl-8 pr-2 text-xs text-slate-700 outline-none transition focus:border-slate-400"
+                />
+              </div>
+              <div className="mt-2 max-h-56 overflow-auto">
+                {listPanel.map((x) => {
+                  const terpilih = (pilihan[bukaCol] ?? []).includes(x.v);
+                  return (
+                    <label
+                      key={x.v || "(kosong)"}
+                      className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={terpilih}
+                        onChange={() => toggleNilai(bukaCol, x.v)}
+                        className="h-3.5 w-3.5 accent-emerald-600"
+                      />
+                      <span className="min-w-0 flex-1 truncate">
+                        {x.v === ""
+                          ? "(kosong)"
+                          : bukaCol === "blth"
+                          ? blthLabel(x.v)
+                          : bukaCol === "ulp"
+                          ? ulpTampil(x.v)
+                          : EXP_NUM.has(bukaCol)
+                          ? nf.format(Number(x.v))
+                          : x.v}
+                      </span>
+                      <span className="text-[10px] text-slate-400">{nf.format(x.n)}</span>
+                    </label>
+                  );
+                })}
+                {listPanel.length === 0 && (
+                  <p className="px-2 py-3 text-center text-[11px] text-slate-400">
+                    Tidak ada nilai yang cocok
+                  </p>
+                )}
+                {(unik[bukaCol]?.length ?? 0) > EXP_MAX_UNIK && (
+                  <p className="px-2 py-1 text-[10px] leading-snug text-amber-600">
+                    Hanya {EXP_MAX_UNIK} nilai pertama ditampilkan — gunakan kotak pencarian.
+                  </p>
+                )}
+              </div>
+              <div className="mt-2 flex gap-1.5 border-t border-slate-100 pt-2">
+                <button
+                  type="button"
+                  onClick={() => hapusFilterCol(bukaCol)}
+                  className="flex-1 rounded-lg border border-slate-200 px-2 py-1.5 text-[10px] font-bold text-slate-600 transition hover:bg-slate-50"
+                >
+                  Kosongkan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBukaCol(null)}
+                  className="flex-1 rounded-lg bg-slate-900 px-2 py-1.5 text-[10px] font-bold text-white transition hover:bg-slate-800"
+                >
+                  Terapkan
+                </button>
+              </div>
+            </div>
+          </>
+        )}
       </section>
 
       {/* animasi & efek css halaman ini */}
