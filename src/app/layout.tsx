@@ -4,7 +4,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "CEK DPM · Evaluasi Billing — UP3 Banyuwangi",
   description:
-    "Pusat upload Sorek untuk evaluasi billing pelanggan — UP3 Banyuwangi (5 ULP).",
+    "Pusat upload Sorek/DPM & ceklis evaluasi billing rumus CEK DPM F2 — UP3 Banyuwangi (5 ULP).",
 };
 
 export default function RootLayout({
@@ -18,7 +18,7 @@ export default function RootLayout({
 
         {/* ================= NAVBAR ================= */}
         <header className="sticky top-0 z-40 bg-white/85 shadow-sm backdrop-blur-md">
-          <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3 sm:gap-4">
+          <div className="mx-auto flex w-full max-w-[1800px] items-center gap-3 px-4 py-3 sm:gap-4">
             {/* Logo */}
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-700 via-blue-600 to-sky-500 text-[11px] font-extrabold tracking-tight text-white shadow-md shadow-blue-600/30 ring-1 ring-blue-900/10">
               DPM
@@ -34,7 +34,7 @@ export default function RootLayout({
               <p className="truncate text-[11px] font-medium text-slate-500">
                 UP3 Banyuwangi
                 <span className="mx-1 text-slate-300">|</span>
-                Pusat Upload Sorek
+                Upload &amp; Ceklis Evaluasi CEK DPM F2
               </p>
             </div>
 
@@ -57,19 +57,14 @@ export default function RootLayout({
           <div className="h-[3px] bg-gradient-to-r from-blue-700 via-sky-500 to-red-500" />
         </header>
 
-        {/* ================= KONTEN ================= */}
-        <main className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6">
-          {/*
-            KALAU layout LAMA Anda berisi Toaster atau Provider atau
-            komponen pembungkus lain, pindahkan dan tempel tepat di
-            baris bawah komentar ini, sebelum baris children.
-          */}
+        {/* ================= KONTEN: SELEBAR MUNGKIN ================= */}
+        <main className="mx-auto w-full max-w-[1800px] px-4 py-8 sm:px-6">
           {children}
         </main>
 
         {/* ================= FOOTER ================= */}
         <footer className="border-t border-slate-200 bg-white">
-          <div className="mx-auto flex max-w-6xl flex-col items-center gap-1.5 px-4 py-6 text-center">
+          <div className="mx-auto flex w-full max-w-[1800px] flex-col items-center gap-1.5 px-4 py-6 text-center">
             <p className="text-xs font-semibold tracking-wide text-slate-700">
               CEK DPM · Evaluasi Billing Pelanggan
             </p>

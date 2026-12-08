@@ -2,30 +2,49 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+export const maxDuration = 60;
 
 /* ============================================================
-   API CEKLIS EVALUASI (level UP3)
+   API CEKLIS EVALUASI — level UP3
    GET ?lalu=YYYYMM&ini=YYYYMM
-   Menyusun ceklis 15 kolom per IDPEL dari unggahan DPM (stan,
-   DLPD, kelompok, NOPEL) dan SOREK (KWH, jam nyala).
 
-   Logika yang sudah diterapkan:
-   - CEK STAN LALU INI : TERBALIK bila stan ini < stan lalu
-     (SAHLWBP < SLALWBP dari DPM periode INI), selain itu BENAR.
-   - CEK PECAHAN       : khusus LBKB J (KDKELOMPOK = "J") yang
-     rekening pecahan (satu NOPEL dipakai >= 2 meter pada DPM INI):
-     TERBALIK -> GAMET, BENAR -> PB.
-   - GAP = KWH INI - KWH LALU ; PROSENTASE = GAP / KWH LALU * 100.
-   - GAP EMIN, PD BONGKAR PASANG, STAN PASANG GAMET TIDAK 0,
-     PECAHAN VS INI : menunggu logika berikutnya (dikosongkan).
+   Rumus PERSIS sheet EVALUASI file Excel
+   "CEK DPM F2 v1.0" (SOREK = periode LALU, DPM = periode INI):
+
+   KWH EMIN            = DAYA * 40 / 1000
+   KWH INI             = MAX(KWH, KWH EMIN)
+   CEK STAN LALU INI   = IF(STAN INI >= STAN LALU, "BENAR", "TERBALIK")
+   DAYA LALU           = VLOOKUP(IDPEL, SOREK, DAYA)      <- dari Sorek
+   KWH LALU            = IFERROR(VLOOKUP(IDPEL, SOREK, PEMKWH), 0)
+   JN LALU             = KWH LALU / DAYA LALU * 1000
+   JN REAL             = KWH / DAYA * 1000
+   GAP                 = KWH INI - KWH LALU
+   PROSENTASE          = IFERROR(GAP / KWH LALU, 0)
+   CEK PECAHAN         = IF(AND(DLPD="J REKENING PECAHAN", STAN PASANG=STAN CABUT), "PD",
+                        IF(AND(DLPD="J REKENING PECAHAN", STAN PASANG<>STAN CABUT), "GAMET", " "))
+   GAP EMIN            = KWH INI - KWH EMIN
+   PD BONGKAR PASANG   = STAN PASANG - STAN CABUT
+   STAN PASANG GAMET ≠0= IF(STAN PASANG > 0, "SALAH", "BENAR")
+   PECAHAN VS INI      = IF(STAN INI < STAN PASANG, "SALAH", "BENAR")
+
+   Sumber data:
+   - DPM INI : tabel dpm_uploads (jenis DPM, blth = periode INI)
+   - SOREK   : tabel sorek_rows (blth = periode LALU) via RPC
+               sorek_lookup(blth, idpels[]) per kelompok 500 IDPEL
    ============================================================ */
 
-const MAX_UPLOADS = 90;
-const MAX_ROWS = 6000;
+const MAX_DPM_UPLOADS = 80; // baris luar dpm_uploads yang dibaca
+const MAX_ROWS = 20000; // baris ceklis maksimum yang diproses
+const BATCH = 500; // IDPEL per panggilan RPC
 
 function num(v: unknown): number {
   const n = Number(String(v ?? "").replace(/[^\d.-]/g, ""));
   return Number.isFinite(n) ? n : 0;
+}
+
+function txt(v: unknown): string {
+  return String(v ?? "").replace(/\s+/g, " ").trim();
 }
 
 function getSupabase() {
@@ -39,34 +58,37 @@ function getSupabase() {
   return createClient(url, key);
 }
 
-type UploadRec = {
-  id: number;
-  ulp: string;
-  blth: string;
-  jenis: string;
-  filename: string | null;
-  data: unknown;
+type Sor = { idpel: string; daya: number | null; jamnyala: number | null; pemkwh: number | null };
+
+type CeklisRow = {
+  idpel: string;
+  nama: string;
+  unitup: string;
+  tarif: string;
+  daya: number;
+  fk: number;
+  stanLalu: number;
+  stanCabut: number;
+  stanPasang: number;
+  stanIni: number;
+  kwh: number;
+  kwhEmin: number;
+  kwhIni: number;
+  dlpdLm: string;
+  dlpd: string;
+  cekStan: string;
+  dayaLalu: number | null;
+  kwhLalu: number;
+  jnLalu: number | null;
+  jnReal: number | null;
+  gap: number;
+  prosentase: number;
+  cekPecahan: string;
+  gapEmin: number;
+  pdBongkar: number;
+  stanGamet: string;
+  pecahanVsIni: string;
 };
-
-/** peta IDPEL -> baris; upload terbaru (id besar) menimpa yang lama */
-function petaIdpel(uploads: UploadRec[], blth: string, jenis: string) {
-  const m = new Map<string, Record<string, unknown>>();
-  for (const u of uploads) {
-    if (u.blth !== blth || u.jenis !== jenis) continue;
-    const arr = Array.isArray(u.data) ? (u.data as Record<string, unknown>[]) : [];
-    for (const r of arr) {
-      const idpel = String(r["IDPEL"] ?? "").trim();
-      if (idpel) m.set(idpel, r);
-    }
-  }
-  return m;
-}
-
-/** total pakai DPM = LWBP pakai + WBP pakai */
-function totalPakai(r: Record<string, unknown> | undefined): number | null {
-  if (!r) return null;
-  return num(r["LWBPPAKAI"]) + num(r["WBPPAKAI"]);
-}
 
 export async function GET(req: NextRequest) {
   try {
@@ -81,137 +103,139 @@ export async function GET(req: NextRequest) {
     }
 
     const supabase = getSupabase();
-    const { data, error } = await supabase
+
+    /* ---------- 1. baris DPM periode INI ---------- */
+    const { data: dpmUps, error: errDpm } = await supabase
       .from("dpm_uploads")
-      .select("id, ulp, blth, jenis, filename, data")
-      .in("blth", [lalu, ini])
+      .select("id, filename, data")
+      .eq("blth", ini)
+      .eq("jenis", "DPM")
       .order("id", { ascending: true })
-      .limit(MAX_UPLOADS);
-    if (error) {
+      .limit(MAX_DPM_UPLOADS);
+    if (errDpm) {
       return NextResponse.json(
-        { ok: false, rows: [], error: String(error.message) },
+        { ok: false, rows: [], error: "DPM: " + String(errDpm.message) },
         { status: 500 }
       );
     }
 
-    const uploads = (data ?? []) as UploadRec[];
-    const dpmLalu = petaIdpel(uploads, lalu, "DPM");
-    const dpmIni = petaIdpel(uploads, ini, "DPM");
-    const sorLalu = petaIdpel(uploads, lalu, "SOREK");
-    const sorIni = petaIdpel(uploads, ini, "SOREK");
-
-    /* rekening pecahan: satu NOPEL dipakai >= 2 meter (DPM INI) */
-    const nopelJumlah = new Map<string, number>();
-    for (const [idpel, r] of dpmIni) {
-      const nopel = String(r["NOPEL"] ?? "").trim();
-      if (!nopel) continue;
-      nopelJumlah.set(nopel, (nopelJumlah.get(nopel) ?? 0) + 1);
-      void idpel;
+    /* peta IDPEL -> baris; upload terbaru (id besar) menimpa yang lama */
+    const dpmMap = new Map<string, Record<string, unknown>>();
+    let dpmBaris = 0;
+    for (const u of dpmUps ?? []) {
+      const arr = Array.isArray(u.data) ? (u.data as Record<string, unknown>[]) : [];
+      for (const r of arr) {
+        const idpel = txt(r["IDPEL"]);
+        if (!idpel) continue;
+        dpmBaris += 1;
+        if (dpmMap.size >= MAX_ROWS && !dpmMap.has(idpel)) continue;
+        dpmMap.set(idpel, r);
+      }
+    }
+    if (dpmMap.size === 0) {
+      return NextResponse.json(
+        {
+          ok: false,
+          rows: [],
+          error:
+            "Belum ada data DPM untuk periode INI. Unggah dulu file DPM (rekening NOP AMR) periode ini.",
+        },
+        { status: 400 }
+      );
     }
 
-    const rows: Array<{
-      idpel: string;
-      nopel: string;
-      nama: string;
-      unitup: string;
-      kel: string;
-      pecahan: boolean;
-      dlpdLm: number | null;
-      dlpd: number | null;
-      cekStan: string;
-      dayaLalu: number | null;
-      kwhLalu: number | null;
-      jnLalu: number | null;
-      kwhIni: number | null;
-      jnReal: number | null;
-      gap: number | null;
-      prosentase: number | null;
-      cekPecahan: string;
-      gapEmin: string | null;
-      pdBongkar: string | null;
-      stanGamet: string | null;
-      pecahanVsIni: string | null;
-    }> = [];
+    /* ---------- 2. sorek periode LALU (RPC per kelompok) ---------- */
+    const idpels = Array.from(dpmMap.keys());
+    const sorekMap = new Map<string, Sor>();
+    for (let i = 0; i < idpels.length; i += BATCH) {
+      const batch = idpels.slice(i, i + BATCH);
+      const { data: sor, error: errSor } = await supabase.rpc("sorek_lookup", {
+        p_blth: lalu,
+        p_idpels: batch,
+      });
+      if (errSor) {
+        return NextResponse.json(
+          { ok: false, rows: [], error: "SOREK: " + String(errSor.message) },
+          { status: 500 }
+        );
+      }
+      for (const s of (sor ?? []) as Sor[] ) {
+        sorekMap.set(s.idpel, s);
+      }
+    }
 
-    const idpelSet = new Set<string>([...dpmIni.keys(), ...sorIni.keys()]);
-    for (const idpel of idpelSet) {
-      if (rows.length >= MAX_ROWS) break;
-      const di = dpmIni.get(idpel);
-      const si = sorIni.get(idpel);
-      const dl = dpmLalu.get(idpel);
-      const sl = sorLalu.get(idpel);
-      if (!di && !si) continue;
+    /* ---------- 3. hitung rumus EVALUASI per baris DPM ---------- */
+    const rows: CeklisRow[] = [];
+    for (const [idpel, r] of dpmMap) {
+      const daya = num(r["DAYA"]);
+      const kwh = num(r["LWBPPAKAI"]);
+      const stanLalu = num(r["SLALWBP"]);
+      const stanCabut = num(r["LWBPCABUT"]);
+      const stanPasang = num(r["LWBPPASANG"]);
+      const stanIni = num(r["SAHLWBP"]);
 
-      const nopel = String(di?.["NOPEL"] ?? "").trim();
-      const kel = String(di?.["KDKELOMPOK"] ?? "").trim().toUpperCase();
+      const kwhEmin = (daya * 40) / 1000; // N: =G*40/1000
+      const kwhIni = Math.max(kwh, kwhEmin); // O: =MAX(M:N)
+      const cekStan = stanIni >= stanLalu ? "BENAR" : "TERBALIK"; // R
 
-      const stanLalu = num(di?.["SLALWBP"]);
-      const stanIni = num(di?.["SAHLWBP"]);
-      const cekStan =
-        stanLalu > 0 && stanIni > 0
-          ? stanIni < stanLalu
-            ? "TERBALIK"
-            : "BENAR"
-          : "";
+      const sor = sorekMap.get(idpel) ?? null;
+      const dayaLalu = sor && sor.daya != null ? num(sor.daya) : null; // S
+      const kwhLalu = sor && sor.pemkwh != null ? num(sor.pemkwh) : 0; // T
+      const jnLalu = dayaLalu && dayaLalu > 0 ? (kwhLalu / dayaLalu) * 1000 : null; // U
+      const jnReal = daya > 0 ? (kwh / daya) * 1000 : null; // W
 
-      const kwhLalu =
-        sl && num(sl["PEMKWH"]) > 0
-          ? num(sl["PEMKWH"])
-          : totalPakai(dl);
-      const kwhIni =
-        si && num(si["PEMKWH"]) > 0
-          ? num(si["PEMKWH"])
-          : totalPakai(di);
-      const jnLalu = sl ? num(sl["JAMNYALA"]) : null;
-      const jnReal = si ? num(si["JAMNYALA"]) : null;
-      const dayaLalu = dl ? num(dl["DAYA"]) : null;
+      const gap = kwhIni - kwhLalu; // X: =O-T
+      const prosentase = kwhLalu !== 0 ? gap / kwhLalu : 0; // Y: IFERROR(X/T,0)
 
-      const gap =
-        kwhIni !== null && kwhLalu !== null ? kwhIni - kwhLalu : null;
-      const prosentase =
-        gap !== null && kwhLalu !== null && kwhLalu > 0
-          ? (gap / kwhLalu) * 100
-          : null;
-
-      const lbkbJ = kel === "J";
-      const pecahan = Boolean(nopel) && (nopelJumlah.get(nopel) ?? 0) >= 2;
+      const dlpd = txt(r["DLPD"]);
+      const dlpdLm = txt(r["DLPD_LM"]);
       const cekPecahan =
-        lbkbJ && pecahan && cekStan
-          ? cekStan === "TERBALIK"
-            ? "GAMET"
-            : "PB"
-          : "";
+        dlpd === "J REKENING PECAHAN"
+          ? stanPasang === stanCabut
+            ? "PD"
+            : "GAMET"
+          : ""; // Z
 
       rows.push({
         idpel,
-        nopel,
-        nama: String(di?.["NAMA"] ?? "").trim(),
-        unitup: String(di?.["UNITUP"] ?? "").trim(),
-        kel,
-        pecahan,
-        dlpdLm: di ? num(di["DLPD_LM"]) : null,
-        dlpd: di ? num(di["DLPD"]) : null,
+        nama: txt(r["NAMA"]),
+        unitup: txt(r["UNITUP"]),
+        tarif: txt(r["TARIF"] ?? r["TARIP"]),
+        daya,
+        fk: num(r["FKMKWH"]),
+        stanLalu,
+        stanCabut,
+        stanPasang,
+        stanIni,
+        kwh,
+        kwhEmin,
+        kwhIni,
+        dlpdLm,
+        dlpd,
         cekStan,
         dayaLalu,
         kwhLalu,
         jnLalu,
-        kwhIni,
         jnReal,
         gap,
         prosentase,
         cekPecahan,
-        gapEmin: null,
-        pdBongkar: null,
-        stanGamet: null,
-        pecahanVsIni: null,
+        gapEmin: kwhIni - kwhEmin, // AA: =O-N
+        pdBongkar: stanPasang - stanCabut, // AB: =K-J
+        stanGamet: stanPasang > 0 ? "SALAH" : "BENAR", // AC
+        pecahanVsIni: stanIni < stanPasang ? "SALAH" : "BENAR", // AD
       });
     }
 
     const ringkasan = {
       total: rows.length,
-      terbalik: rows.filter((r) => r.cekStan === "TERBALIK").length,
-      gamet: rows.filter((r) => r.cekPecahan === "GAMET").length,
-      pb: rows.filter((r) => r.cekPecahan === "PB").length,
+      benar: rows.filter((x) => x.cekStan === "BENAR").length,
+      terbalik: rows.filter((x) => x.cekStan === "TERBALIK").length,
+      pd: rows.filter((x) => x.cekPecahan === "PD").length,
+      gamet: rows.filter((x) => x.cekPecahan === "GAMET").length,
+      gametSalah: rows.filter((x) => x.stanGamet === "SALAH").length,
+      vsIniSalah: rows.filter((x) => x.pecahanVsIni === "SALAH").length,
+      tanpaSorek: rows.filter((x) => x.dayaLalu === null).length,
     };
 
     return NextResponse.json({
@@ -221,16 +245,16 @@ export async function GET(req: NextRequest) {
       rows,
       ringkasan,
       sumber: {
-        laluDpm: dpmLalu.size,
-        laluSorek: sorLalu.size,
-        iniDpm: dpmIni.size,
-        iniSorek: sorIni.size,
+        dpmIni: dpmBaris,
+        dpmUnik: dpmMap.size,
+        sorekLalu: sorekMap.size,
       },
       catatan: [
-        "CEK STAN LALU INI: TERBALIK bila stan ini < stan lalu (DPM INI: SAHLWBP < SLALWBP).",
-        "CEK PECAHAN: LBKB J + rekening pecahan (satu NOPEL >= 2 meter) -> TERBALIK = GAMET, BENAR = PB.",
-        "KWH/JN dari SOREK bila tersedia, jika tidak dari DPM (LWBPPAKAI+WBPPAKAI).",
-        "GAP EMIN, PD BONGKAR PASANG, STAN PASANG GAMET TIDAK 0, PECAHAN VS INI: menunggu logika berikutnya.",
+        "Rumus identik sheet EVALUASI file CEK DPM F2: KWH EMIN = DAYA×40/1000; KWH INI = MAX(KWH, KWH EMIN).",
+        "CEK STAN LALU INI = BENAR bila STAN INI ≥ STAN LALU, selain itu TERBALIK.",
+        "DAYA LALU & KWH LALU dari SOREK periode LALU (VLOOKUP IDPEL); bila tidak ditemukan, KWH LALU = 0.",
+        "CEK PECAHAN: DLPD 'J REKENING PECAHAN' → STAN PASANG = STAN CABUT = PD, selisih = GAMET.",
+        "STAN PASANG GAMET TIDAK 0: SALAH bila STAN PASANG > 0. PECAHAN VS INI: SALAH bila STAN INI < STAN PASANG.",
       ],
     });
   } catch (e) {

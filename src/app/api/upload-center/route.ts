@@ -16,6 +16,9 @@ export const runtime = "nodejs";
             browser lalu dikirim per-bagian ±25.000 baris —
             meloloskan batas body 4,5 MB Vercel + hemat kuota.
             Retry aman: upsert onConflict (upload_group, chunk_index).
+         Khusus SOREK: baris juga disalin ke tabel sorek_rows
+         (blth, idpel, daya, jamnyala, pemkwh) untuk ceklis
+         evaluasi cepat. Bagian pertama mengganti sorek bulan itu.
    GET  : riwayat upload terbaru (100 data)
    ============================================================ */
 
@@ -69,11 +72,43 @@ function getSupabase() {
   return createClient(url, key);
 }
 
+/* salin baris SOREK ke tabel sorek_rows (ramping, untuk ceklis) */
+async function simpanSorekRows(
+  supabase: ReturnType<typeof createClient>,
+  blth: string,
+  rows: Record<string, unknown>[],
+  ganti: boolean
+): Promise<string | null> {
+  try {
+    if (ganti) {
+      await supabase.from("sorek_rows").delete().eq("blth", blth);
+    }
+    const ramping = rows
+      .map((r) => ({
+        blth,
+        idpel: String(r["IDPEL"] ?? "").trim(),
+        daya: num(r["DAYA"]),
+        jamnyala: num(r["JAMNYALA"]),
+        pemkwh: num(r["PEMKWH"]),
+      }))
+      .filter((x) => x.idpel !== "");
+    for (let i = 0; i < ramping.length; i += 5000) {
+      const bagian = ramping.slice(i, i + 5000);
+      const { error } = await supabase.from("sorek_rows").insert(bagian);
+      if (error) return String(error.message);
+    }
+    return null;
+  } catch (e) {
+    return String(e).slice(0, 160);
+  }
+}
+
 /* ---------- mode chunk: bentuk kiriman browser ---------- */
 
 type ChunkBody = {
   blth: string;
   filename: string;
+  baseFilename?: string;
   sheet: string;
   headers: string[];
   rows: Record<string, unknown>[];
@@ -109,6 +144,7 @@ async function handleChunk(req: NextRequest) {
 
   const blth = String(body.blth ?? "");
   const filename = String(body.filename ?? "").trim();
+  const baseFilename = String(body.baseFilename ?? "").trim();
   const headers = Array.isArray(body.headers) ? body.headers.map(String) : [];
   const rows = Array.isArray(body.rows) ? body.rows : [];
   const chunkIndex = Number(body.chunkIndex ?? -1);
@@ -165,14 +201,17 @@ async function handleChunk(req: NextRequest) {
 
   const supabase = getSupabase();
 
-  /* bagian pertama: buang upaya lama file yang sama (unggah ulang = ganti) */
+  /* bagian pertama: buang upaya lama file yang sama (unggah ulang = ganti).
+     Nama file lama tanpa akhiran sheet juga ikut dibersihkan. */
   if (chunkIndex === 0) {
+    const namaBerkas = [filename];
+    if (baseFilename && baseFilename !== filename) namaBerkas.push(baseFilename);
     await supabase
       .from("dpm_uploads")
       .delete()
       .eq("blth", blth)
       .eq("jenis", jenis)
-      .eq("filename", filename)
+      .in("filename", namaBerkas)
       .or(`upload_group.is.null,upload_group.neq.${uploadGroup}`);
   }
 
@@ -220,6 +259,11 @@ async function handleChunk(req: NextRequest) {
       { ok: false, error: "Gagal menyimpan ke database: " + msg },
       { status: 500 }
     );
+  }
+
+  if (jenis === "SOREK") {
+    const errSor = await simpanSorekRows(supabase, blth, disimpan, chunkIndex === 0);
+    if (errSor) issues.push("Rekap Sorek gagal disimpan: " + errSor);
   }
 
   return NextResponse.json({
@@ -438,6 +482,11 @@ export async function POST(req: NextRequest) {
         { ok: false, error: "Gagal menyimpan ke database: " + msg },
         { status: 500 }
       );
+    }
+
+    if (jenis === "SOREK") {
+      const errSor = await simpanSorekRows(supabase, blth, disimpan, true);
+      if (errSor) issues.push("Rekap Sorek gagal disimpan: " + errSor);
     }
 
     return NextResponse.json({
