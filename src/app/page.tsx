@@ -975,21 +975,45 @@ export default function HomePage() {
 
   /* ---------- ceklis: turunan data ---------- */
 
+  /* ---------- SISA DATA: baris yang lolos SEMUA filter + pencarian KECUALI
+     filter kolom yang sedang dibuka. Angka di panel filter berbasis
+     SISA DATA, bukan hitungan seluruh data ---------- */
+
+  const cekSisa = useMemo(() => {
+    if (!cekBukaCol) return { baris: [] as CeklisRow[] };
+    const tanpaKolom: Partial<Record<keyof CeklisRow, ColF>> = { ...cekColF };
+    delete tanpaKolom[cekBukaCol];
+    const q = cekCari.trim().toLowerCase();
+    const baris = cekRows.filter((r) => {
+      if (cekFilters.length > 0 && !cekFilters.some((f) => cekCocokStatus(r, f)))
+        return false;
+      if (!cocokKolom(r, tanpaKolom)) return false;
+      if (!q) return true;
+      return (
+        r.idpel.toLowerCase().includes(q) ||
+        r.nama.toLowerCase().includes(q) ||
+        r.unitup.toLowerCase().includes(q)
+      );
+    });
+    return { baris };
+  }, [cekBukaCol, cekRows, cekColF, cekCari, cekFilters]);
+
+  /* hitungan nilai unik kolom yang dibuka — dari SISA DATA */
   const cekUnik = useMemo(() => {
     const out: Partial<Record<keyof CeklisRow, { v: string; n: number }[]>> = {};
-    for (const c of CEK_TABLE) {
-      if (c.f !== "vals") continue;
-      const hitung = new Map<string, number>();
-      for (const r of cekRows) {
-        const v = String(r[c.k] ?? "");
-        hitung.set(v, (hitung.get(v) ?? 0) + 1);
-      }
-      const arr = Array.from(hitung.entries()).map(([v, n]) => ({ v, n }));
-      arr.sort((a, b) => a.v.localeCompare(b.v, "id"));
-      out[c.k] = arr;
+    if (!cekBukaCol) return out;
+    const def = CEK_TABLE.find((c) => c.k === cekBukaCol);
+    if (!def || def.f !== "vals") return out;
+    const hitung = new Map<string, number>();
+    for (const r of cekSisa.baris) {
+      const v = String(r[cekBukaCol] ?? "");
+      hitung.set(v, (hitung.get(v) ?? 0) + 1);
     }
+    const arr = Array.from(hitung.entries()).map(([v, n]) => ({ v, n }));
+    arr.sort((a, b) => a.v.localeCompare(b.v, "id"));
+    out[cekBukaCol] = arr;
     return out;
-  }, [cekRows]);
+  }, [cekBukaCol, cekSisa]);
 
   const cekTampil = useMemo(() => {
     const q = cekCari.trim().toLowerCase();
@@ -1680,15 +1704,13 @@ export default function HomePage() {
                         <th
                           key={c.k}
                           className={
-                            "sticky top-0 z-20 whitespace-normal leading-[1.25] border-b-2 border-red-800 bg-red-600 px-3 py-2 font-bold text-white " +
-                            (ci === 0 ? "sticky left-0 z-30 " : "") +
-                            (c.t === "num" || c.t === "pct" ? "text-right" : "text-left")
+                            "sticky top-0 z-20 whitespace-normal leading-[1.25] border-b-2 border-red-800 bg-red-600 px-3 py-2 text-center font-bold text-white " +
+                            (ci === 0 ? "sticky left-0 z-30 " : "")
                           }
                         >
                           <div
                             className={
-                              "flex items-center gap-1 " +
-                              (c.t === "num" || c.t === "pct" ? "justify-end" : "justify-start")
+                              "flex items-center justify-center gap-1 "
                             }
                           >
                             {/* klik judul = urutkan A-Z / Z-A */}
@@ -1696,7 +1718,7 @@ export default function HomePage() {
                               type="button"
                               onClick={() => putarSort(c.k)}
                               title="Urutkan A-Z / Z-A (klik berulang untuk mengubah arah)"
-                              className="inline-flex min-w-0 items-center gap-1 rounded-lg px-1.5 py-1 text-left leading-[1.25] transition hover:bg-red-500"
+                              className="inline-flex min-w-0 items-center gap-1 rounded-lg px-1.5 py-1 text-center leading-[1.25] transition hover:bg-red-500"
                             >
                               {c.label}
                               {urut && (
@@ -1804,12 +1826,17 @@ export default function HomePage() {
               className="fixed z-50 w-64 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-2xl shadow-slate-900/25"
               style={{ left: cekPanelPos.x, top: cekPanelPos.y }}
             >
-              <p className="px-1 pb-1.5 text-[10px] font-extrabold uppercase tracking-wide text-slate-400">
+              <p className="px-1 pb-1 text-[10px] font-extrabold uppercase tracking-wide text-slate-400">
                 Filter {CEK_LABEL[cekBukaCol]}
               </p>
 
+              {/* angka = SISA DATA (setelah filter lain diterapkan), bukan semua data */}
+              <p className="px-1 pb-1.5 text-[10px] font-bold text-slate-500">
+                Sisa data: {nf.format(cekSisa.baris.length)} baris
+              </p>
+
               {/* panel nilai (pilih BEBERAPA) */}
-              {cekUnik[cekBukaCol] && (
+              {CEK_TABLE.find((c) => c.k === cekBukaCol)?.f === "vals" && (
                 <>
                   <div className="relative">
                     <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
@@ -1852,7 +1879,7 @@ export default function HomePage() {
               )}
 
               {/* panel rentang angka (min–max) */}
-              {!cekUnik[cekBukaCol] && (
+              {CEK_TABLE.find((c) => c.k === cekBukaCol)?.f !== "vals" && (
                 <>
                   <div className="grid grid-cols-2 gap-1.5 px-1">
                     <input
