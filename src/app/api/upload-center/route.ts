@@ -523,3 +523,133 @@ export async function GET() {
     return NextResponse.json({ ok: false, data: [], error: String(e).slice(0, 120) });
   }
 }
+
+/* ============================================================
+   DELETE : hapus data upload
+   ?id=N          → hapus satu baris unggahan
+   ?group=UUID     → hapus satu unggahan utuh (semua bagian/chunk)
+   ?semua=1       → hapus SEMUA data (dpm_uploads + sorek_rows)
+   Khusus SOREK: bila tidak ada unggahan SOREK lain pada bulan
+   tersebut, baris sorek_rows bulan itu juga dihapus.
+   ============================================================ */
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const sp = req.nextUrl.searchParams;
+    const id = sp.get("id");
+    const group = sp.get("group");
+    const semua = sp.get("semua");
+
+    const supabase = getSupabase();
+
+    /* bila bulan SOREK sudah tidak punya unggahan lain → bersihkan sorek_rows */
+    const bersihkanSorekBulan = async (blth: string) => {
+      if (!/^\d{6}$/.test(blth)) return;
+      const { data: sisa } = await supabase
+        .from("dpm_uploads")
+        .select("id")
+        .eq("jenis", "SOREK")
+        .eq("blth", blth)
+        .limit(1);
+      if (!sisa || sisa.length === 0) {
+        await supabase.from("sorek_rows").delete().eq("blth", blth);
+      }
+    };
+
+    if (semua === "1") {
+      const { data: sor, error: eSor } = await supabase
+        .from("dpm_uploads")
+        .select("blth")
+        .eq("jenis", "SOREK");
+      if (eSor) {
+        return NextResponse.json(
+          { ok: false, error: "Gagal membaca data: " + String(eSor.message) },
+          { status: 500 }
+        );
+      }
+      const bulan = new Set((sor ?? []).map((r) => String(r.blth)));
+      const { error } = await supabase.from("dpm_uploads").delete().gte("id", 0);
+      if (error) {
+        return NextResponse.json(
+          { ok: false, error: "Gagal menghapus: " + String(error.message) },
+          { status: 500 }
+        );
+      }
+      for (const b of bulan) {
+        await supabase.from("sorek_rows").delete().eq("blth", b);
+      }
+      return NextResponse.json({ ok: true, deleted: "semua" });
+    }
+
+    if (group) {
+      if (!/^[A-Za-z0-9_-]{6,64}$/.test(group)) {
+        return NextResponse.json(
+          { ok: false, error: "Identitas unggahan tidak valid." },
+          { status: 400 }
+        );
+      }
+      const { data: gRows, error: eG } = await supabase
+        .from("dpm_uploads")
+        .select("blth, jenis")
+        .eq("upload_group", group);
+      if (eG) {
+        return NextResponse.json(
+          { ok: false, error: "Gagal membaca data: " + String(eG.message) },
+          { status: 500 }
+        );
+      }
+      const { error } = await supabase
+        .from("dpm_uploads")
+        .delete()
+        .eq("upload_group", group);
+      if (error) {
+        return NextResponse.json(
+          { ok: false, error: "Gagal menghapus: " + String(error.message) },
+          { status: 500 }
+        );
+      }
+      const bulan = new Set(
+        (gRows ?? []).filter((r) => r.jenis === "SOREK").map((r) => String(r.blth))
+      );
+      for (const b of bulan) {
+        await bersihkanSorekBulan(b);
+      }
+      return NextResponse.json({ ok: true, deleted: gRows?.length ?? 0 });
+    }
+
+    if (id && /^\d+$/.test(id)) {
+      const { data: row, error: eR } = await supabase
+        .from("dpm_uploads")
+        .select("blth, jenis")
+        .eq("id", Number(id))
+        .limit(1);
+      if (eR) {
+        return NextResponse.json(
+          { ok: false, error: "Gagal membaca data: " + String(eR.message) },
+          { status: 500 }
+        );
+      }
+      const { error } = await supabase.from("dpm_uploads").delete().eq("id", Number(id));
+      if (error) {
+        return NextResponse.json(
+          { ok: false, error: "Gagal menghapus: " + String(error.message) },
+          { status: 500 }
+        );
+      }
+      if (row && row[0] && row[0].jenis === "SOREK") {
+        await bersihkanSorekBulan(String(row[0].blth));
+      }
+      return NextResponse.json({ ok: true, deleted: 1 });
+    }
+
+    return NextResponse.json(
+      { ok: false, error: "Parameter id / group / semua diperlukan." },
+      { status: 400 }
+    );
+  } catch (e) {
+    return NextResponse.json(
+      { ok: false, error: "Kesalahan tak terduga: " + String(e).slice(0, 160) },
+      { status: 500 }
+    );
+  }
+}

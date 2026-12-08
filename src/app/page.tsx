@@ -1,20 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { motion } from "framer-motion";
 import { Toaster, toast } from "sonner";
 import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
-import {
   AlertTriangle,
-  BarChart3,
   CalendarDays,
   CheckCircle2,
   ChevronDown,
@@ -26,10 +15,10 @@ import {
   Filter,
   ListChecks,
   Loader2,
-  MapPin,
   RefreshCw,
   Search,
   Sigma,
+  Trash2,
   UploadCloud,
   Users,
   X,
@@ -39,12 +28,16 @@ import {
 import * as XLSX from "xlsx";
 
 /* ============================================================
-   CEK DPM — Evaluasi Billing · UP3 Banyuwangi
-   - Satu menu upload: Sorek / DPM dikenali OTOMATIS
-   - Rekap Sorek per bulan (tanpa detail baris)
-   - CEKLIS EVALUASI: rumus persis Excel CEK DPM F2,
-     data ditampilkan SEMUA (data ganda dihapus satu),
-     filter dapat dipilih BEBERAPA sekaligus
+   CEK DPM · Evaluasi Billing — UP3 Banyuwangi
+   - Tampilan MINIMALIS: satu menu upload (Sorek/DPM otomatis),
+     rekap Sorek ringkas, riwayat upload ringkas + HAPUS DATA
+   - CEKLIS EVALUASI: rumus persis Excel CEK DPM F2 (DAYA LALU
+     dari Sorek), data SEMUA ditampilkan (ganda pakai satu)
+   - Angka ringkasan (BENAR/TERBALIK/PD/GAMET…) BISA DIKLIK →
+     tabel menampilkan detailnya
+   - Filter kolom CEK STAN LALU s.d. kolom paling kanan:
+     status = pilih BEBERAPA, angka = rentang min–max
+   - Judul kolom DIBEKUKAN (freeze) + kolom IDPEL dibekukan
    ============================================================ */
 
 const BULAN = [
@@ -80,14 +73,10 @@ function blthLabel(v: string): string {
 }
 
 const nf = new Intl.NumberFormat("id-ID");
-const dateFmt = new Intl.DateTimeFormat("id-ID", {
-  weekday: "long",
-  day: "numeric",
-  month: "long",
+const waktuFmt = new Intl.DateTimeFormat("id-ID", {
+  day: "2-digit",
+  month: "short",
   year: "numeric",
-  timeZone: "Asia/Jakarta",
-});
-const clockFmt = new Intl.DateTimeFormat("id-ID", {
   hour: "2-digit",
   minute: "2-digit",
   second: "2-digit",
@@ -140,13 +129,6 @@ type SorekRekap = {
   terakhir: string;
 };
 
-type BarisData = {
-  _id: number;
-  blth: string;
-  idpel: string;
-  filename: string | null;
-};
-
 /* ---------- ceklis evaluasi (rumus CEK DPM F2) ---------- */
 
 type CeklisRow = {
@@ -183,13 +165,17 @@ type CekColDef = {
   k: keyof CeklisRow;
   label: string;
   t: "num" | "pct" | "status" | "txt";
+  /** f: kolom punya tombol filter — "vals" (pilih beberapa nilai) atau "range" (min–max) */
+  f?: "vals" | "range";
 };
 
+/* Kolom CEK STAN LALU sampai paling kanan semuanya ber-filter;
+   UNITUP/TARIF/DLPD LM/DLPD tetap ber-filter AutoFilter. */
 const CEK_TABLE: CekColDef[] = [
   { k: "idpel", label: "IDPEL", t: "txt" },
   { k: "nama", label: "NAMA", t: "txt" },
-  { k: "unitup", label: "UNITUP", t: "txt" },
-  { k: "tarif", label: "TARIF", t: "txt" },
+  { k: "unitup", label: "UNITUP", t: "txt", f: "vals" },
+  { k: "tarif", label: "TARIF", t: "txt", f: "vals" },
   { k: "daya", label: "DAYA", t: "num" },
   { k: "fk", label: "FKMKWH", t: "num" },
   { k: "stanLalu", label: "STAN LALU", t: "num" },
@@ -199,49 +185,79 @@ const CEK_TABLE: CekColDef[] = [
   { k: "kwh", label: "KWH", t: "num" },
   { k: "kwhEmin", label: "KWH EMIN", t: "num" },
   { k: "kwhIni", label: "KWH INI", t: "num" },
-  { k: "dlpdLm", label: "DLPD LM", t: "txt" },
-  { k: "dlpd", label: "DLPD", t: "txt" },
-  { k: "cekStan", label: "CEK STAN LALU INI", t: "status" },
-  { k: "dayaLalu", label: "DAYA LALU", t: "num" },
-  { k: "kwhLalu", label: "KWH LALU", t: "num" },
-  { k: "jnLalu", label: "JN LALU", t: "num" },
-  { k: "jnReal", label: "JN REAL", t: "num" },
-  { k: "gap", label: "GAP", t: "num" },
-  { k: "prosentase", label: "PROSENTASE", t: "pct" },
-  { k: "cekPecahan", label: "CEK PECAHAN", t: "status" },
-  { k: "gapEmin", label: "GAP EMIN", t: "num" },
-  { k: "pdBongkar", label: "PD BONGKAR PASANG", t: "num" },
-  { k: "stanGamet", label: "STAN PASANG GAMET TIDAK 0", t: "status" },
-  { k: "pecahanVsIni", label: "PECAHAN VS INI", t: "status" },
+  { k: "dlpdLm", label: "DLPD LM", t: "txt", f: "vals" },
+  { k: "dlpd", label: "DLPD", t: "txt", f: "vals" },
+  { k: "cekStan", label: "CEK STAN LALU INI", t: "status", f: "vals" },
+  { k: "dayaLalu", label: "DAYA LALU", t: "num", f: "range" },
+  { k: "kwhLalu", label: "KWH LALU", t: "num", f: "range" },
+  { k: "jnLalu", label: "JN LALU", t: "num", f: "range" },
+  { k: "jnReal", label: "JN REAL", t: "num", f: "range" },
+  { k: "gap", label: "GAP", t: "num", f: "range" },
+  { k: "prosentase", label: "PROSENTASE", t: "pct", f: "range" },
+  { k: "cekPecahan", label: "CEK PECAHAN", t: "status", f: "vals" },
+  { k: "gapEmin", label: "GAP EMIN", t: "num", f: "range" },
+  { k: "pdBongkar", label: "PD BONGKAR PASANG", t: "num", f: "range" },
+  { k: "stanGamet", label: "STAN PASANG GAMET TIDAK 0", t: "status", f: "vals" },
+  { k: "pecahanVsIni", label: "PECAHAN VS INI", t: "status", f: "vals" },
 ];
 
-/* filter status yang bisa dipilih BEBERAPA sekaligus */
-type CekStatusKey = "TERBALIK" | "GAMET" | "PD" | "SALAH" | "TANPA SOREK";
-const CEK_STATUS: CekStatusKey[] = ["TERBALIK", "GAMET", "PD", "SALAH", "TANPA SOREK"];
+const CEK_LABEL: Partial<Record<keyof CeklisRow, string>> = Object.fromEntries(
+  CEK_TABLE.map((c) => [c.k, c.label])
+);
+
+/* ---------- status ringkasan yang bisa DIKLIK → detail ---------- */
+
+type CekStatusKey = "BENAR" | "TERBALIK" | "PD" | "GAMET" | "GAMET0" | "VSINI" | "SOREK0";
 
 function cekCocokStatus(r: CeklisRow, f: CekStatusKey): boolean {
-  if (f === "TERBALIK") return r.cekStan === "TERBALIK";
-  if (f === "GAMET") return r.cekPecahan === "GAMET";
-  if (f === "PD") return r.cekPecahan === "PD";
-  if (f === "SALAH") return r.stanGamet === "SALAH" || r.pecahanVsIni === "SALAH";
-  return r.dayaLalu === null; // TANPA SOREK
+  switch (f) {
+    case "BENAR":
+      return r.cekStan === "BENAR";
+    case "TERBALIK":
+      return r.cekStan === "TERBALIK";
+    case "PD":
+      return r.cekPecahan === "PD";
+    case "GAMET":
+      return r.cekPecahan === "GAMET";
+    case "GAMET0":
+      return r.stanGamet === "SALAH";
+    case "VSINI":
+      return r.pecahanVsIni === "SALAH";
+    case "SOREK0":
+      return r.dayaLalu === null;
+  }
 }
 
-/* filter AutoFilter per kolom teks ceklis */
-type CekFilterCol = "unitup" | "tarif" | "dlpdLm" | "dlpd";
-const CEK_FILTER_COLS: CekFilterCol[] = ["unitup", "tarif", "dlpdLm", "dlpd"];
-const CEK_FILTER_LABEL: Record<CekFilterCol, string> = {
-  unitup: "UNITUP",
-  tarif: "TARIF",
-  dlpdLm: "DLPD LM",
-  dlpd: "DLPD",
-};
+/* ---------- filter kolom generik: nilai (vals) / rentang (range) ---------- */
 
-function cekVal(r: CeklisRow, c: CekFilterCol): string {
-  if (c === "unitup") return r.unitup;
-  if (c === "tarif") return r.tarif;
-  if (c === "dlpdLm") return r.dlpdLm;
-  return r.dlpd;
+type ColF = { vals: string[]; min: string; max: string; kosong: boolean };
+
+function kosongColF(): ColF {
+  return { vals: [], min: "", max: "", kosong: false };
+}
+
+function colFKosong(f: ColF): boolean {
+  return f.vals.length === 0 && f.min === "" && f.max === "" && !f.kosong;
+}
+
+function cocokKolom(r: CeklisRow, colF: Partial<Record<keyof CeklisRow, ColF>>): boolean {
+  for (const k of Object.keys(colF) as (keyof CeklisRow)[]) {
+    const f = colF[k];
+    if (!f || colFKosong(f)) continue;
+    const v = r[k];
+    if (f.kosong) {
+      if (v !== null && v !== undefined) return false;
+      continue;
+    }
+    if (f.min !== "" || f.max !== "") {
+      if (v === null || v === undefined) return false;
+      const n = Number(v);
+      if (f.min !== "" && n < Number(f.min)) return false;
+      if (f.max !== "" && n > Number(f.max)) return false;
+    }
+    if (f.vals.length > 0 && !f.vals.includes(String(v ?? ""))) return false;
+  }
+  return true;
 }
 
 /* ---------- upload anti-gagal: baca Excel di browser ---------- */
@@ -367,7 +383,7 @@ function xhrSend(
 
 /* ---------- angka berhitung naik ---------- */
 
-function CountUp({ value, duration = 850 }: { value: number; duration?: number }) {
+function CountUp({ value, duration = 700 }: { value: number; duration?: number }) {
   const [display, setDisplay] = useState(0);
   useEffect(() => {
     let raf = 0;
@@ -384,38 +400,29 @@ function CountUp({ value, duration = 850 }: { value: number; duration?: number }
   return <>{nf.format(display)}</>;
 }
 
-/* ---------- kartu statistik (tanpa deskripsi) ---------- */
+/* ---------- kartu statistik ringkas (minimalis) ---------- */
 
-function StatCard({
+function StatChip({
   icon: Icon,
   label,
   value,
   accent,
-  delay,
 }: {
   icon: React.ComponentType<{ className?: string }>;
   label: string;
   value: React.ReactNode;
   accent: string;
-  delay: number;
 }) {
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 14 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.45, delay }}
-      className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-lg hover:shadow-slate-200/70"
-    >
-      <span className={"flex h-9 w-9 items-center justify-center rounded-xl " + accent}>
+    <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+      <span className={"flex h-8 w-8 shrink-0 items-center justify-center rounded-lg " + accent}>
         <Icon className="h-4 w-4" />
       </span>
-      <p className="mt-3 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-[26px]">
-        {value}
-      </p>
-      <p className="mt-0.5 text-[11px] font-bold uppercase tracking-wide text-slate-400">
-        {label}
-      </p>
-    </motion.div>
+      <div className="min-w-0">
+        <p className="text-xl font-extrabold leading-none tracking-tight text-slate-900">{value}</p>
+        <p className="mt-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">{label}</p>
+      </div>
+    </div>
   );
 }
 
@@ -480,12 +487,17 @@ export default function HomePage() {
   const [cekDone, setCekDone] = useState(false);
   const [cekCari, setCekCari] = useState("");
   const [cekFilters, setCekFilters] = useState<CekStatusKey[]>([]);
-  const [cekColPilihan, setCekColPilihan] = useState<Partial<Record<CekFilterCol, string[]>>>({});
-  const [cekBukaCol, setCekBukaCol] = useState<CekFilterCol | null>(null);
+  const [cekColF, setCekColF] = useState<Partial<Record<keyof CeklisRow, ColF>>>({});
+  const [cekBukaCol, setCekBukaCol] = useState<keyof CeklisRow | null>(null);
   const [cekPanelPos, setCekPanelPos] = useState({ x: 0, y: 0 });
   const [cekCariCol, setCekCariCol] = useState("");
   const [cekMax, setCekMax] = useState(800);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const tabelRef = useRef<HTMLDivElement | null>(null);
+
+  /* ---- riwayat ringkas + hapus data ---- */
+  const [riwayatBuka, setRiwayatBuka] = useState(false);
+  const [hapusSibuk, setHapusSibuk] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -522,7 +534,7 @@ export default function HomePage() {
       const res = await fetch("/api/upload-rows", { cache: "no-store" });
       const json = (await res.json()) as {
         ok?: boolean;
-        rows?: BarisData[];
+        rows?: { blth: string; idpel: string }[];
         sorekRekap?: SorekRekap[];
       };
       setDpmBaris((json.rows ?? []).length);
@@ -740,8 +752,9 @@ export default function HomePage() {
             : null
         );
         setCekFilters([]);
-        setCekColPilihan({});
+        setCekColF({});
         setCekCari("");
+        setCekBukaCol(null);
         setCekDone(true);
         toast.success(
           `Ceklis tersusun — ${nf.format(json.rows?.length ?? 0)} baris dievaluasi`
@@ -755,77 +768,170 @@ export default function HomePage() {
     }
   }
 
-  /* ---------- ceklis: interaksi filter multi ---------- */
+  /* ---------- klik angka ringkasan → tampilkan detail ---------- */
 
-  function toggleStatus(f: CekStatusKey) {
-    setCekFilters((cur) =>
-      cur.includes(f) ? cur.filter((x) => x !== f) : [...cur, f]
-    );
+  function klikRing(f: CekStatusKey) {
+    const next = cekFilters.includes(f)
+      ? cekFilters.filter((x) => x !== f)
+      : [...cekFilters, f];
+    setCekFilters(next);
+    requestAnimationFrame(() => {
+      tabelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
   }
 
-  function toggleCekNilai(c: CekFilterCol, v: string) {
-    setCekColPilihan((p) => {
-      const cur = p[c] ?? [];
-      const nxt = cur.includes(v) ? cur.filter((x) => x !== v) : [...cur, v];
-      const q = { ...p };
-      if (nxt.length === 0) delete q[c];
-      else q[c] = nxt;
+  function resetStatus() {
+    setCekFilters([]);
+    requestAnimationFrame(() => {
+      tabelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  }
+
+  /* ---------- filter kolom ---------- */
+
+  function toggleCekNilai(k: keyof CeklisRow, v: string) {
+    setCekColF((p) => {
+      const cur = p[k] ?? kosongColF();
+      const vals = cur.vals.includes(v)
+        ? cur.vals.filter((x) => x !== v)
+        : [...cur.vals, v];
+      const q: Partial<Record<keyof CeklisRow, ColF>> = { ...p };
+      const baru: ColF = { ...cur, vals };
+      if (colFKosong(baru)) delete q[k];
+      else q[k] = baru;
       return q;
     });
   }
 
-  function hapusCekCol(c: CekFilterCol) {
-    setCekColPilihan((p) => {
-      const q = { ...p };
-      delete q[c];
+  function setRange(k: keyof CeklisRow, field: "min" | "max", v: string) {
+    setCekColF((p) => {
+      const cur = p[k] ?? kosongColF();
+      const baru: ColF = { ...cur, [field]: v.replace(/[^\d.\-]/g, "") };
+      const q: Partial<Record<keyof CeklisRow, ColF>> = { ...p };
+      if (colFKosong(baru)) delete q[k];
+      else q[k] = baru;
+      return q;
+    });
+  }
+
+  function toggleKosong(k: keyof CeklisRow) {
+    setCekColF((p) => {
+      const cur = p[k] ?? kosongColF();
+      const baru: ColF = { ...cur, kosong: !cur.kosong };
+      const q: Partial<Record<keyof CeklisRow, ColF>> = { ...p };
+      if (colFKosong(baru)) delete q[k];
+      else q[k] = baru;
+      return q;
+    });
+  }
+
+  function hapusCekCol(k: keyof CeklisRow) {
+    setCekColF((p) => {
+      const q: Partial<Record<keyof CeklisRow, ColF>> = { ...p };
+      delete q[k];
       return q;
     });
   }
 
   function resetCekFilter() {
     setCekFilters([]);
-    setCekColPilihan({});
+    setCekColF({});
     setCekCari("");
     setCekBukaCol(null);
   }
 
-  function bukaCekPanel(c: CekFilterCol, e: React.MouseEvent<HTMLButtonElement>) {
+  function bukaCekPanel(k: keyof CeklisRow, e: React.MouseEvent<HTMLButtonElement>) {
     const rect = e.currentTarget.getBoundingClientRect();
-    const x = Math.max(8, Math.min(rect.left, window.innerWidth - 252));
+    const x = Math.max(8, Math.min(rect.left, window.innerWidth - 268));
     let y = rect.bottom + 6;
     if (y + 400 > window.innerHeight) y = Math.max(8, rect.top - 406);
     setCekPanelPos({ x, y });
     setCekCariCol("");
-    setCekBukaCol(c);
+    setCekBukaCol(k);
+  }
+
+  /* ---------- hapus data (riwayat) ---------- */
+
+  function resetCeklis() {
+    setCekRows([]);
+    setCekRing({
+      total: 0, benar: 0, terbalik: 0, pd: 0, gamet: 0,
+      gametSalah: 0, vsIniSalah: 0, tanpaSorek: 0,
+    });
+    setCekSumber(null);
+    setCekDone(false);
+    setCekFilters([]);
+    setCekColF({});
+    setCekCari("");
+  }
+
+  async function hapusData(key: string, label: string) {
+    if (hapusSibuk) return;
+    if (!confirm(`HAPUS DATA "${label}"? Data tidak dapat dikembalikan.`)) return;
+    setHapusSibuk(true);
+    try {
+      const url = key.startsWith("id-")
+        ? `/api/upload-center?id=${key.slice(3)}`
+        : `/api/upload-center?group=${encodeURIComponent(key)}`;
+      const res = await fetch(url, { method: "DELETE" });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!json.ok) throw new Error(json.error ?? "Gagal menghapus data.");
+      toast.success("Data dihapus");
+      resetCeklis();
+      await Promise.all([refreshHistory(), refreshRows()]);
+    } catch (e) {
+      toast.error("Gagal menghapus", {
+        description: e instanceof Error ? e.message.slice(0, 140) : "",
+      });
+    } finally {
+      setHapusSibuk(false);
+    }
+  }
+
+  async function hapusSemuaData() {
+    if (hapusSibuk) return;
+    if (!confirm("HAPUS SEMUA DATA UPLOAD (SOREK + DPM)? Seluruh riwayat dan rekap akan hilang.")) return;
+    setHapusSibuk(true);
+    try {
+      const res = await fetch("/api/upload-center?semua=1", { method: "DELETE" });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!json.ok) throw new Error(json.error ?? "Gagal menghapus data.");
+      toast.success("Semua data dihapus");
+      resetCeklis();
+      await Promise.all([refreshHistory(), refreshRows()]);
+    } catch (e) {
+      toast.error("Gagal menghapus", {
+        description: e instanceof Error ? e.message.slice(0, 140) : "",
+      });
+    } finally {
+      setHapusSibuk(false);
+    }
   }
 
   /* ---------- ceklis: turunan data ---------- */
 
   const cekUnik = useMemo(() => {
-    const out: Partial<Record<CekFilterCol, { v: string; n: number }[]>> = {};
-    for (const c of CEK_FILTER_COLS) {
+    const out: Partial<Record<keyof CeklisRow, { v: string; n: number }[]>> = {};
+    for (const c of CEK_TABLE) {
+      if (c.f !== "vals") continue;
       const hitung = new Map<string, number>();
       for (const r of cekRows) {
-        const v = cekVal(r, c);
+        const v = String(r[c.k] ?? "");
         hitung.set(v, (hitung.get(v) ?? 0) + 1);
       }
       const arr = Array.from(hitung.entries()).map(([v, n]) => ({ v, n }));
       arr.sort((a, b) => a.v.localeCompare(b.v, "id"));
-      out[c] = arr;
+      out[c.k] = arr;
     }
     return out;
   }, [cekRows]);
 
   const cekTampil = useMemo(() => {
     const q = cekCari.trim().toLowerCase();
-    const cols = Object.keys(cekColPilihan) as CekFilterCol[];
     return cekRows.filter((r) => {
       if (cekFilters.length > 0 && !cekFilters.some((f) => cekCocokStatus(r, f)))
         return false;
-      for (const c of cols) {
-        const sel = cekColPilihan[c];
-        if (sel && sel.length > 0 && !sel.includes(cekVal(r, c))) return false;
-      }
+      if (!cocokKolom(r, cekColF)) return false;
       if (!q) return true;
       return (
         r.idpel.toLowerCase().includes(q) ||
@@ -833,7 +939,7 @@ export default function HomePage() {
         r.unitup.toLowerCase().includes(q)
       );
     });
-  }, [cekRows, cekFilters, cekColPilihan, cekCari]);
+  }, [cekRows, cekFilters, cekColF, cekCari]);
 
   const cekListPanel = useMemo(() => {
     if (!cekBukaCol) return [];
@@ -846,7 +952,7 @@ export default function HomePage() {
   /* reset jumlah tampil saat data / filter berubah */
   useEffect(() => {
     setCekMax(800);
-  }, [cekRows, cekFilters, cekColPilihan, cekCari]);
+  }, [cekRows, cekFilters, cekColF, cekCari]);
 
   /* muat semua baris secara otomatis saat digulir */
   useEffect(() => {
@@ -917,7 +1023,7 @@ export default function HomePage() {
     toast.success(`CSV ceklis diekspor — ${nf.format(cekTampil.length)} baris`);
   }
 
-  /* ---------- statistik & grafik dari riwayat ---------- */
+  /* ---------- statistik dari riwayat ---------- */
   const stats = useMemo(() => {
     const groups = new Set<string>();
     let tunggal = 0;
@@ -925,362 +1031,308 @@ export default function HomePage() {
       if (h.upload_group) groups.add(h.upload_group);
       else tunggal += 1;
     }
-    const totalUpload = groups.size + tunggal;
-    const totalBaris = history.reduce((s, h) => s + (h.row_count ?? 0), 0);
-    const periode = new Set(history.map((h) => h.blth)).size;
-    const blthIni = history.filter((h) => h.blth === (months[0]?.value ?? "")).length;
-    return { totalUpload, totalBaris, periode, blthIni };
-  }, [history, months]);
-
-  const chartData = useMemo(
-    () =>
-      ["SOREK", "DPM"].map((j) => ({
-        jenis: j,
-        baris: history
-          .filter((h) => h.jenis === j)
-          .reduce((s, h) => s + (h.row_count ?? 0), 0),
-      })),
-    [history]
-  );
+    return { totalUpload: groups.size + tunggal };
+  }, [history]);
 
   const sorekStatus = useMemo(() => {
     const totalPlg = sorekRekap.reduce((s, r) => s + r.baris, 0);
     const untukLalu = sorekRekap.find((r) => r.blth === cekLalu) ?? null;
-    const untukIni = sorekRekap.find((r) => r.blth === cekIni) ?? null;
-    return { totalPlg, untukLalu, untukIni };
-  }, [sorekRekap, cekLalu, cekIni]);
+    return { totalPlg, untukLalu };
+  }, [sorekRekap, cekLalu]);
+
+  /* riwayat dikelompokkan: satu baris per unggahan (chunk digabung) */
+  const riwayatGrup = useMemo(() => {
+    type G = {
+      key: string;
+      group: string | null;
+      jenis: string;
+      blth: string;
+      filename: string;
+      baris: number;
+      waktu: string;
+      bagian: number;
+    };
+    const map = new Map<string, G>();
+    for (const h of history) {
+      const key = h.upload_group ?? `id-${h.id}`;
+      const g = map.get(key);
+      if (!g) {
+        map.set(key, {
+          key,
+          group: h.upload_group,
+          jenis: h.jenis,
+          blth: h.blth,
+          filename: h.filename ?? "-",
+          baris: h.row_count ?? 0,
+          waktu: h.uploaded_at,
+          bagian: 1,
+        });
+      } else {
+        g.baris += h.row_count ?? 0;
+        g.bagian += 1;
+      }
+    }
+    return Array.from(map.values());
+  }, [history]);
+
+  const riwayatTampil = riwayatBuka ? riwayatGrup : riwayatGrup.slice(0, 8);
 
   const jumlahFilterAktif =
     cekFilters.length +
-    Object.keys(cekColPilihan).length +
+    Object.keys(cekColF).length +
     (cekCari.trim() !== "" ? 1 : 0);
+
+  /* deskripsi chip filter kolom aktif */
+  function chipTeks(f: ColF): string {
+    if (f.vals.length > 0) return `${f.vals.length} nilai`;
+    const bagian: string[] = [];
+    if (f.kosong) bagian.push("kosong");
+    if (f.min !== "") bagian.push(`≥ ${f.min}`);
+    if (f.max !== "") bagian.push(`≤ ${f.max}`);
+    return bagian.join(" ") || "aktif";
+  }
+
+  /* ---------- chip ringkasan yang bisa diklik ---------- */
+  const ringChips: Array<{ key: CekStatusKey; label: string; n: number; kelas: string }> = [
+    { key: "BENAR", label: "BENAR", n: cekRing.benar, kelas: "bg-emerald-100 text-emerald-700 hover:bg-emerald-200" },
+    { key: "TERBALIK", label: "TERBALIK", n: cekRing.terbalik, kelas: "bg-red-100 text-red-700 hover:bg-red-200" },
+    { key: "PD", label: "PD", n: cekRing.pd, kelas: "bg-sky-100 text-sky-700 hover:bg-sky-200" },
+    { key: "GAMET", label: "GAMET", n: cekRing.gamet, kelas: "bg-amber-100 text-amber-700 hover:bg-amber-200" },
+    { key: "GAMET0", label: "STAN PASANG ≠ 0", n: cekRing.gametSalah, kelas: "bg-red-100 text-red-700 hover:bg-red-200" },
+    { key: "VSINI", label: "PECAHAN VS INI", n: cekRing.vsIniSalah, kelas: "bg-red-100 text-red-700 hover:bg-red-200" },
+    { key: "SOREK0", label: "TANPA SOREK", n: cekRing.tanpaSorek, kelas: "bg-slate-100 text-slate-600 hover:bg-slate-200" },
+  ];
 
   return (
     <div className="pb-16">
-      {/* ================= HERO ================= */}
-      <section className="relative overflow-hidden rounded-3xl bg-slate-900 px-6 py-10 text-white shadow-2xl shadow-slate-900/30 sm:px-10 sm:py-12">
-        <div className="aurora aurora-1" style={{ top: "-6rem", left: "-5rem" }} />
-        <div className="aurora aurora-2" style={{ bottom: "-8rem", left: "30%" }} />
-        <div className="aurora aurora-3" style={{ top: "-4rem", right: "-6rem" }} />
-        <div className="dotgrid pointer-events-none absolute inset-0 opacity-50" />
-
-        <div className="relative max-w-3xl">
-          <motion.div
-            initial={{ opacity: 0, y: 16 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5 }}
-          >
-            <span className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-[11px] font-bold uppercase tracking-wider ring-1 ring-white/15 backdrop-blur">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              UP3 Banyuwangi
-            </span>
-            <h1 className="mt-4 text-3xl font-extrabold leading-tight tracking-tight sm:text-[42px]">
-              Evaluasi Billing
-              <span className="block bg-gradient-to-r from-sky-300 via-cyan-300 to-emerald-300 bg-clip-text text-transparent">
-                Ceklis Rumus CEK DPM F2
-              </span>
-            </h1>
-          </motion.div>
-
-          <motion.div
-            initial={{ opacity: 0, y: 16 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5, delay: 0.12 }}
-            className="mt-6 flex flex-wrap items-center gap-3"
-          >
-            <span className="inline-flex items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-xs font-semibold text-slate-200 ring-1 ring-white/10 backdrop-blur">
-              <Clock className="h-3.5 w-3.5 text-sky-300" />
-              {now ? `${dateFmt.format(now)} · ${clockFmt.format(now)} WIB` : "—"}
-            </span>
-            <span className="inline-flex items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-xs font-semibold text-slate-200 ring-1 ring-white/10 backdrop-blur">
-              <MapPin className="h-3.5 w-3.5 text-emerald-300" />
-              Level UP3
-            </span>
-          </motion.div>
-        </div>
-      </section>
-
-      {/* ================= LANGKAH 1 : PERIODE + UPLOAD ================= */}
-      <motion.section
-        initial={{ opacity: 0, y: 18 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.5, delay: 0.08 }}
-        className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6"
-      >
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="flex items-center gap-2.5 text-lg font-bold text-slate-900">
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-[13px] font-extrabold text-white">
-              1
-            </span>
-            Pusat Upload
-          </h2>
-          <span
-            className={
-              "inline-flex items-center gap-2 rounded-xl px-3 py-1.5 text-xs font-bold ring-1 " +
-              (siap
-                ? "bg-emerald-50 text-emerald-800 ring-emerald-200"
-                : "bg-amber-50 text-amber-700 ring-amber-200")
-            }
-          >
-            {siap ? (
-              <>
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                BLTH {blth}
-              </>
-            ) : (
-              <>
-                <AlertTriangle className="h-3.5 w-3.5" />
-                Pilih BLTH dulu
-              </>
-            )}
+      {/* ================= BILAH ATAS (minimalis) ================= */}
+      <header className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-900 px-4 py-3 text-white shadow-lg shadow-slate-900/20">
+        <div className="flex items-center gap-2.5">
+          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-white/10 ring-1 ring-white/15">
+            <Zap className="h-3.5 w-3.5 text-emerald-300" />
+          </span>
+          <h1 className="text-base font-extrabold tracking-tight">Evaluasi Billing</h1>
+          <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ring-1 ring-white/15">
+            UP3 Banyuwangi
           </span>
         </div>
+        <span className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
+          <Clock className="h-3.5 w-3.5 text-sky-300" />
+          {now ? `${waktuFmt.format(now)} WIB` : "—"}
+        </span>
+      </header>
 
-        <div className="grid gap-6 lg:grid-cols-5">
-          <div className="lg:col-span-2">
-            <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wide text-slate-400">
-              BLTH
-            </label>
-            <div className="relative">
-              <CalendarDays className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <select
-                value={blth}
-                disabled={locked}
-                onChange={(e) => setBlth(e.target.value)}
-                className="w-full appearance-none rounded-xl border-2 border-slate-200 bg-slate-50 py-3 pl-10 pr-10 text-sm font-semibold text-slate-800 outline-none transition focus:border-slate-500 focus:bg-white disabled:cursor-not-allowed"
-              >
-                {months.map((m) => (
-                  <option key={m.value} value={m.value}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            </div>
-
-            <a
-              href="/templates/template-sorek.xlsx"
-              download
-              className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border-2 border-dashed border-emerald-300 bg-emerald-50/50 py-3 text-xs font-extrabold text-emerald-700 transition hover:border-emerald-500 hover:bg-emerald-50"
+      {/* ================= UPLOAD (minimalis, satu baris) ================= */}
+      <section className="mt-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* BLTH */}
+          <div className="relative w-44">
+            <CalendarDays className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <select
+              value={blth}
+              disabled={locked}
+              onChange={(e) => setBlth(e.target.value)}
+              className="w-full appearance-none rounded-xl border-2 border-slate-200 bg-slate-50 py-2.5 pl-9 pr-8 text-xs font-bold text-slate-800 outline-none transition focus:border-slate-500 focus:bg-white disabled:cursor-not-allowed"
             >
-              <FileDown className="h-4 w-4" />
-              Unduh Template Sorek
-            </a>
+              {months.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           </div>
 
-          <div className="lg:col-span-3">
-            {file && (
-              <div className="mb-4 flex items-center gap-3 rounded-xl bg-slate-50 p-3 ring-1 ring-slate-200">
-                <FileSpreadsheet className="h-8 w-8 shrink-0 text-emerald-600" />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-bold text-slate-800">{file.name}</p>
-                  <p className="text-[11px] text-slate-500">{fmtSize(file.size)}</p>
-                </div>
+          {/* area file: klik / tarik */}
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => !locked && fileInputRef.current?.click()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !locked) fileInputRef.current?.click();
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              pickFile(e.dataTransfer.files?.[0] ?? null);
+            }}
+            className={
+              "flex h-[42px] min-w-[240px] flex-1 cursor-pointer items-center gap-2 rounded-xl border-2 border-dashed px-3 text-xs font-bold transition " +
+              (dragging
+                ? "border-emerald-500 bg-emerald-50/60 text-emerald-700"
+                : file
+                ? "border-emerald-300 bg-emerald-50/40 text-slate-700"
+                : "border-slate-300 bg-slate-50/60 text-slate-500 hover:border-slate-400")
+            }
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".xlsx,.xls"
+              className="hidden"
+              onChange={(e) => pickFile(e.target.files?.[0] ?? null)}
+            />
+            {file ? (
+              <>
+                <FileSpreadsheet className="h-4 w-4 shrink-0 text-emerald-600" />
+                <span className="min-w-0 flex-1 truncate">{file.name}</span>
+                <span className="shrink-0 text-[10px] font-semibold text-slate-400">
+                  {fmtSize(file.size)}
+                </span>
                 <button
                   type="button"
                   disabled={locked}
-                  onClick={() => pickFile(null)}
-                  className="rounded-lg p-1.5 text-slate-400 transition hover:bg-red-50 hover:text-red-500 disabled:opacity-40"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    pickFile(null);
+                  }}
+                  className="rounded-lg p-1 text-slate-400 transition hover:bg-red-50 hover:text-red-500 disabled:opacity-40"
                   aria-label="Hapus pilihan file"
                 >
-                  <X className="h-4 w-4" />
+                  <X className="h-3.5 w-3.5" />
                 </button>
-              </div>
-            )}
-
-            <label
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragging(true);
-              }}
-              onDragLeave={() => setDragging(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragging(false);
-                pickFile(e.dataTransfer.files?.[0] ?? null);
-              }}
-              className={
-                "flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-4 py-8 text-center transition-all " +
-                (dragging
-                  ? "scale-[1.01] border-emerald-500 bg-emerald-50/60"
-                  : file
-                  ? "border-emerald-300 bg-emerald-50/40"
-                  : "border-slate-300 bg-slate-50/60 hover:border-slate-400 hover:bg-slate-100/60")
-              }
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".xlsx,.xls"
-                className="hidden"
-                onChange={(e) => pickFile(e.target.files?.[0] ?? null)}
-              />
-              <UploadCloud
-                className={
-                  "h-10 w-10 " +
-                  (dragging ? "floaty text-emerald-500" : file ? "text-emerald-500" : "text-slate-300")
-                }
-              />
-              <p className="mt-2.5 text-sm font-bold text-slate-700">
-                Tarik file Excel ke sini
-              </p>
-            </label>
-
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.98 }}
-              onClick={doUpload}
-              disabled={!siap || !file || locked}
-              className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-500 py-3.5 text-sm font-extrabold text-white shadow-lg shadow-emerald-600/25 transition hover:from-emerald-700 hover:to-teal-600 disabled:cursor-not-allowed disabled:from-slate-300 disabled:to-slate-300 disabled:shadow-none"
-            >
-              {locked ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Mengunggah… {pct}%
-                </>
-              ) : (
-                <>
-                  <Zap className="h-4 w-4" />
-                  Unggah
-                </>
-              )}
-            </motion.button>
-
-            {phase === "uploading" && (
-              <div className="mt-4">
-                <div className="flex items-center justify-between text-xs font-bold">
-                  <span className="text-slate-600">{upLabel || "Mengunggah file…"}</span>
-                  <span className="text-emerald-700">{pct < 100 ? `${pct}%` : "sebentar…"}</span>
-                </div>
-                <div className="p-track mt-2">
-                  {pct < 100 ? (
-                    <div className="p-fill" style={{ width: `${pct}%` }} />
-                  ) : (
-                    <div className="p-shim" />
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* hasil sukses: rekap per sheet */}
-            {phase === "done" && result?.ok && (
-              <div className="mt-5 rounded-2xl bg-emerald-50/70 p-4 ring-1 ring-emerald-200">
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
-                  <p className="text-sm font-extrabold text-emerald-800">
-                    Berhasil — {(result.sheets ?? []).length} sheet tersimpan
-                  </p>
-                </div>
-                <div className="mt-2 space-y-2">
-                  {(result.sheets ?? []).map((s, i) => (
-                    <div key={i} className="rounded-xl bg-white/80 p-2.5 ring-1 ring-emerald-100">
-                      <p className="text-xs font-bold text-slate-800">
-                        <span
-                          className={
-                            "mr-2 rounded-md px-1.5 py-0.5 text-[10px] font-extrabold " +
-                            (s.jenis === "DPM"
-                              ? "bg-sky-100 text-sky-700"
-                              : "bg-emerald-100 text-emerald-700")
-                          }
-                        >
-                          {s.jenis}
-                        </span>
-                        sheet &ldquo;{s.sheet}&rdquo; · BLTH {blthLabel(s.blth)} ·{" "}
-                        {nf.format(s.rowCount)} baris
-                      </p>
-                      {s.issues.length > 0 && (
-                        <ul className="mt-1 space-y-0.5">
-                          {s.issues.map((it, j) => (
-                            <li key={j} className="flex gap-1.5 text-[10px] leading-snug text-amber-700">
-                              <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-                              {it}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* hasil gagal */}
-            {phase === "error" && result && (
-              <div className="mt-5 rounded-2xl bg-red-50 p-4 ring-1 ring-red-200">
-                <div className="flex items-center gap-2">
-                  <XCircle className="h-5 w-5 shrink-0 text-red-600" />
-                  <p className="text-sm font-extrabold text-red-700">Upload gagal</p>
-                </div>
-                <p className="mt-1 text-[11px] leading-relaxed text-red-700">{result.error}</p>
-              </div>
+              </>
+            ) : (
+              <>
+                <UploadCloud className="h-4 w-4 shrink-0" />
+                <span>Tarik file Excel ke sini / klik memilih (Sorek / DPM otomatis)</span>
+              </>
             )}
           </div>
-        </div>
-      </motion.section>
 
-      {/* ================= STATISTIK ================= */}
-      <section className="mt-6 grid grid-cols-2 gap-4 xl:grid-cols-4">
-        <StatCard
+          {/* tombol unggah */}
+          <button
+            type="button"
+            onClick={doUpload}
+            disabled={!siap || !file || locked}
+            className="flex h-[42px] items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-500 px-5 text-xs font-extrabold text-white shadow-lg shadow-emerald-600/25 transition hover:from-emerald-700 hover:to-teal-600 disabled:cursor-not-allowed disabled:from-slate-300 disabled:to-slate-300 disabled:shadow-none"
+          >
+            {locked ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                {pct}%
+              </>
+            ) : (
+              <>
+                <UploadCloud className="h-4 w-4" />
+                Unggah
+              </>
+            )}
+          </button>
+
+          {/* template */}
+          <a
+            href="/templates/template-sorek.xlsx"
+            download
+            className="flex h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 px-3 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50"
+          >
+            <FileDown className="h-3.5 w-3.5 text-emerald-600" />
+            Template Sorek
+          </a>
+        </div>
+
+        {/* progres */}
+        {phase === "uploading" && (
+          <div className="mt-3">
+            <div className="flex items-center justify-between text-[10px] font-bold">
+              <span className="text-slate-500">{upLabel}</span>
+              <span className="text-emerald-700">{pct < 100 ? `${pct}%` : "sebentar…"}</span>
+            </div>
+            <div className="p-track mt-1.5">
+              {pct < 100 ? (
+                <div className="p-fill" style={{ width: `${pct}%` }} />
+              ) : (
+                <div className="p-shim" />
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* hasil sukses: ringkas satu baris per sheet */}
+        {phase === "done" && result?.ok && (
+          <div className="mt-3 rounded-xl bg-emerald-50 px-3 py-2.5 ring-1 ring-emerald-200">
+            <p className="flex items-center gap-2 text-xs font-extrabold text-emerald-800">
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              Tersimpan — {(result.sheets ?? []).length} sheet ·{" "}
+              {nf.format((result.sheets ?? []).reduce((a, s) => a + s.rowCount, 0))} baris ·{" "}
+              {(durasi / 1000).toFixed(1)} dtk
+            </p>
+            <div className="mt-1 space-y-0.5">
+              {(result.sheets ?? []).map((s, i) => (
+                <p key={i} className="text-[10px] font-semibold text-emerald-700">
+                  {s.jenis} · sheet &ldquo;{s.sheet}&rdquo; · BLTH {blthLabel(s.blth)} ·{" "}
+                  {nf.format(s.rowCount)} baris
+                  {s.issues.length > 0 ? ` · ${s.issues.length} catatan` : ""}
+                </p>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* hasil gagal */}
+        {phase === "error" && result && (
+          <div className="mt-3 flex items-center gap-2 rounded-xl bg-red-50 px-3 py-2.5 ring-1 ring-red-200">
+            <XCircle className="h-4 w-4 shrink-0 text-red-600" />
+            <p className="text-[11px] font-bold text-red-700">{result.error}</p>
+          </div>
+        )}
+      </section>
+
+      {/* ================= STATISTIK (chip ringkas) ================= */}
+      <section className="mt-4 grid grid-cols-2 gap-3 xl:grid-cols-4">
+        <StatChip
           icon={CheckCircle2}
-          label="Periode Sorek Terupload"
+          label="Periode Sorek"
           value={<CountUp value={sorekRekap.length} />}
           accent="bg-emerald-100 text-emerald-700"
-          delay={0.1}
         />
-        <StatCard
+        <StatChip
           icon={Users}
-          label="Total Pelanggan Sorek"
+          label="Pelanggan Sorek"
           value={<CountUp value={sorekStatus.totalPlg} />}
           accent="bg-sky-100 text-sky-700"
-          delay={0.16}
         />
-        <StatCard
+        <StatChip
           icon={Database}
-          label="Baris DPM Tersimpan"
+          label="Baris DPM"
           value={<CountUp value={dpmBaris} />}
           accent="bg-slate-900 text-white"
-          delay={0.22}
         />
-        <StatCard
+        <StatChip
           icon={Zap}
           label="Upload Tersimpan"
           value={<CountUp value={stats.totalUpload} />}
           accent="bg-amber-100 text-amber-700"
-          delay={0.28}
         />
       </section>
 
-      {/* ================= REKAP SOREK ================= */}
-      <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-        <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-          Rekap Data Sorek
+      {/* ================= REKAP SOREK (chip) ================= */}
+      <section className="mt-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <h3 className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wide text-slate-500">
+          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+          Rekap Sorek
         </h3>
-
         {sorekRekap.length === 0 ? (
-          <div className="mt-3 flex flex-col items-center justify-center rounded-xl bg-slate-50 py-8 text-center ring-1 ring-slate-200">
-            <FileSpreadsheet className="h-8 w-8 text-slate-300" />
-            <p className="mt-2 text-sm font-bold text-slate-500">Sorek belum diunggah</p>
-          </div>
+          <p className="mt-2 text-[11px] font-bold text-slate-400">Sorek belum diunggah</p>
         ) : (
-          <div className="mt-3 flex flex-wrap gap-2">
+          <div className="mt-2 flex flex-wrap gap-2">
             {sorekRekap
               .slice()
               .sort((a, b) => b.blth.localeCompare(a.blth))
               .map((r) => (
                 <div
                   key={r.blth}
-                  className="flex items-center gap-2.5 rounded-xl bg-emerald-50 px-4 py-2.5 ring-1 ring-emerald-200"
+                  className="flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-1.5 ring-1 ring-emerald-200"
                 >
-                  <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
-                  <div>
-                    <p className="text-xs font-extrabold text-emerald-900">
-                      SOREK {blthLabel(r.blth)} TERUPLOAD
-                    </p>
-                    <p className="text-[10px] font-semibold text-emerald-700">
-                      {nf.format(r.baris)} pelanggan · {r.files} file
-                    </p>
-                  </div>
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                  <p className="text-[11px] font-extrabold text-emerald-900">
+                    {blthLabel(r.blth)} · {nf.format(r.baris)} pelanggan
+                  </p>
                 </div>
               ))}
           </div>
@@ -1288,53 +1340,51 @@ export default function HomePage() {
       </section>
 
       {/* ================= CEKLIS EVALUASI ================= */}
-      <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+      <section className="mt-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
             <Sigma className="h-4 w-4 text-red-600" />
             Ceklis Evaluasi
           </h3>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-end gap-2">
-          <div>
-            <label className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-400">
-              Periode LALU (Sorek)
-            </label>
+        {/* kontrol: periode + susun */}
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <div className="relative">
             <select
               value={cekLalu}
               onChange={(e) => setCekLalu(e.target.value)}
-              className="rounded-xl border-2 border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 outline-none transition focus:border-slate-500 focus:bg-white"
+              className="appearance-none rounded-xl border-2 border-slate-200 bg-slate-50 px-3 py-2 pr-7 text-xs font-bold text-slate-800 outline-none transition focus:border-slate-500 focus:bg-white"
+              title="Periode LALU (Sorek)"
             >
               {months.map((m) => (
                 <option key={m.value} value={m.value}>
-                  {m.label}
+                  LALU · {m.label}
                 </option>
               ))}
             </select>
+            <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           </div>
-          <div>
-            <label className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-400">
-              Periode INI (DPM)
-            </label>
+          <div className="relative">
             <select
               value={cekIni}
               onChange={(e) => setCekIni(e.target.value)}
-              className="rounded-xl border-2 border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 outline-none transition focus:border-slate-500 focus:bg-white"
+              className="appearance-none rounded-xl border-2 border-slate-200 bg-slate-50 px-3 py-2 pr-7 text-xs font-bold text-slate-800 outline-none transition focus:border-slate-500 focus:bg-white"
+              title="Periode INI (DPM)"
             >
               {months.map((m) => (
                 <option key={m.value} value={m.value}>
-                  {m.label}
+                  INI · {m.label}
                 </option>
               ))}
             </select>
+            <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           </div>
-          <motion.button
+          <button
             type="button"
-            whileTap={{ scale: 0.97 }}
             onClick={susunCeklis}
             disabled={cekLoading || cekLalu === cekIni}
-            className="flex items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-lg shadow-red-600/25 transition hover:bg-red-700 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none"
+            className="flex items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2 text-xs font-extrabold text-white shadow-lg shadow-red-600/25 transition hover:bg-red-700 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none"
           >
             {cekLoading ? (
               <>
@@ -1347,21 +1397,20 @@ export default function HomePage() {
                 Susun Ceklis
               </>
             )}
-          </motion.button>
-
+          </button>
           {sorekStatus.untukLalu ? (
-            <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-100 px-3 py-2 text-[11px] font-bold text-emerald-800 ring-1 ring-emerald-200">
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-[10px] font-bold text-emerald-800 ring-1 ring-emerald-200">
               <CheckCircle2 className="h-3.5 w-3.5" />
-              Sorek {blthLabel(cekLalu)}: {nf.format(sorekStatus.untukLalu.baris)} pelanggan
+              Sorek {blthLabel(cekLalu)}: {nf.format(sorekStatus.untukLalu.baris)}
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1.5 rounded-lg bg-amber-100 px-3 py-2 text-[11px] font-bold text-amber-800 ring-1 ring-amber-200">
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[10px] font-bold text-amber-800 ring-1 ring-amber-200">
               <AlertTriangle className="h-3.5 w-3.5" />
               Sorek periode LALU belum diunggah
             </span>
           )}
           {cekLalu === cekIni && (
-            <p className="text-[11px] font-semibold text-amber-600">
+            <p className="text-[10px] font-bold text-amber-600">
               Periode LALU dan INI tidak boleh sama.
             </p>
           )}
@@ -1376,40 +1425,47 @@ export default function HomePage() {
 
         {cekDone && !cekError && (
           <>
-            {/* ringkasan */}
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <span className="rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-extrabold text-white">
-                {nf.format(cekRing.total)} baris
-              </span>
-              <span className="rounded-lg bg-emerald-100 px-3 py-1.5 text-[11px] font-extrabold text-emerald-700">
-                BENAR: {nf.format(cekRing.benar)}
-              </span>
-              <span className="rounded-lg bg-red-100 px-3 py-1.5 text-[11px] font-extrabold text-red-700">
-                TERBALIK: {nf.format(cekRing.terbalik)}
-              </span>
-              <span className="rounded-lg bg-sky-100 px-3 py-1.5 text-[11px] font-extrabold text-sky-700">
-                PD: {nf.format(cekRing.pd)}
-              </span>
-              <span className="rounded-lg bg-amber-100 px-3 py-1.5 text-[11px] font-extrabold text-amber-700">
-                GAMET: {nf.format(cekRing.gamet)}
-              </span>
-              <span className="rounded-lg bg-red-100 px-3 py-1.5 text-[11px] font-extrabold text-red-700">
-                STAN PASANG ≠ 0: {nf.format(cekRing.gametSalah)}
-              </span>
-              <span className="rounded-lg bg-red-100 px-3 py-1.5 text-[11px] font-extrabold text-red-700">
-                PECAHAN VS INI: {nf.format(cekRing.vsIniSalah)}
-              </span>
-              <span className="rounded-lg bg-slate-100 px-3 py-1.5 text-[11px] font-extrabold text-slate-600">
-                TANPA SOREK: {nf.format(cekRing.tanpaSorek)}
-              </span>
+            {/* ringkasan: SEMUA chip bisa DIKLIK → tabel menampilkan detailnya */}
+            <div className="mt-3 flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={resetStatus}
+                title="Klik untuk menampilkan semua data"
+                className={
+                  "rounded-lg px-3 py-1.5 text-[11px] font-extrabold transition " +
+                  (cekFilters.length === 0
+                    ? "bg-slate-900 text-white"
+                    : "bg-slate-900/10 text-slate-700 hover:bg-slate-900/20")
+                }
+              >
+                SEMUA: {nf.format(cekRing.total)}
+              </button>
+              {ringChips.map((c) => {
+                const aktif = cekFilters.includes(c.key);
+                return (
+                  <button
+                    key={c.key}
+                    type="button"
+                    onClick={() => klikRing(c.key)}
+                    title="Klik untuk menampilkan detail"
+                    className={
+                      "rounded-lg px-3 py-1.5 text-[11px] font-extrabold transition ring-offset-1 " +
+                      c.kelas +
+                      (aktif ? " ring-2 ring-slate-900" : "")
+                    }
+                  >
+                    {c.label}: {nf.format(c.n)}
+                  </button>
+                );
+              })}
               {cekSumber && cekSumber.duplikat > 0 && (
-                <span className="rounded-lg bg-slate-100 px-3 py-1.5 text-[11px] font-extrabold text-slate-600">
+                <span className="rounded-lg bg-slate-100 px-3 py-1.5 text-[11px] font-extrabold text-slate-500">
                   GANDA DIHAPUS: {nf.format(cekSumber.duplikat)}
                 </span>
               )}
             </div>
 
-            {/* filter: cari + beberapa status + ekspor */}
+            {/* cari + ekspor */}
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
@@ -1417,40 +1473,9 @@ export default function HomePage() {
                   value={cekCari}
                   onChange={(e) => setCekCari(e.target.value)}
                   placeholder="Cari IDPEL / NAMA / UNITUP…"
-                  className="w-56 rounded-lg border border-slate-200 py-1.5 pl-8 pr-2 text-xs text-slate-700 outline-none transition focus:border-slate-400"
+                  className="w-52 rounded-lg border border-slate-200 py-1.5 pl-8 pr-2 text-xs text-slate-700 outline-none transition focus:border-slate-400"
                 />
               </div>
-              <button
-                type="button"
-                onClick={() => setCekFilters([])}
-                className={
-                  "rounded-lg px-3 py-1.5 text-[11px] font-bold transition " +
-                  (cekFilters.length === 0
-                    ? "bg-red-600 text-white"
-                    : "border border-slate-200 text-slate-600 hover:bg-slate-50")
-                }
-              >
-                SEMUA
-              </button>
-              {CEK_STATUS.map((s) => {
-                const aktif = cekFilters.includes(s);
-                return (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => toggleStatus(s)}
-                    className={
-                      "rounded-lg px-3 py-1.5 text-[11px] font-bold transition " +
-                      (aktif
-                        ? "bg-red-600 text-white"
-                        : "border border-slate-200 text-slate-600 hover:bg-slate-50")
-                    }
-                  >
-                    {s}
-                    {aktif && <span className="ml-1 font-black">✓</span>}
-                  </button>
-                );
-              })}
               <button
                 type="button"
                 onClick={eksporCeklisCsv}
@@ -1460,14 +1485,14 @@ export default function HomePage() {
                 <Download className="h-3.5 w-3.5" />
                 Ekspor CSV
               </button>
-              <span className="text-[11px] font-semibold text-slate-500">
+              <span className="text-[10px] font-semibold text-slate-400">
                 {cekMax >= cekTampil.length
-                  ? `Semua ${nf.format(cekTampil.length)} baris ditampilkan`
-                  : `${nf.format(cekMax)} / ${nf.format(cekTampil.length)} baris — gulir untuk melihat semua`}
+                  ? `${nf.format(cekTampil.length)} baris ditampilkan`
+                  : `${nf.format(cekTampil.length)} baris — gulir untuk melihat semua`}
               </span>
             </div>
 
-            {/* chip filter kolom aktif */}
+            {/* chip filter aktif */}
             {jumlahFilterAktif > 0 && (
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 {cekFilters.map((s) => (
@@ -1475,33 +1500,36 @@ export default function HomePage() {
                     key={s}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-2.5 py-1 text-[10px] font-bold text-white"
                   >
-                    {s}
+                    {ringChips.find((c) => c.key === s)?.label ?? s}
                     <button
                       type="button"
-                      onClick={() => toggleStatus(s)}
+                      onClick={() => klikRing(s)}
                       className="rounded-full bg-white/20 px-1 text-[11px] leading-none hover:bg-white/40"
-                      aria-label={`Hapus filter ${s}`}
+                      aria-label="Hapus filter"
                     >
                       ×
                     </button>
                   </span>
                 ))}
-                {(Object.keys(cekColPilihan) as CekFilterCol[]).map((c) => (
-                  <span
-                    key={c}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-2.5 py-1 text-[10px] font-bold text-white"
-                  >
-                    {CEK_FILTER_LABEL[c]}: {(cekColPilihan[c] ?? []).length} nilai
-                    <button
-                      type="button"
-                      onClick={() => hapusCekCol(c)}
-                      className="rounded-full bg-white/20 px-1 text-[11px] leading-none hover:bg-white/40"
-                      aria-label={`Hapus filter ${CEK_FILTER_LABEL[c]}`}
+                {(Object.keys(cekColF) as (keyof CeklisRow)[]).map((k) => {
+                  const f = cekColF[k]!;
+                  return (
+                    <span
+                      key={k}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-2.5 py-1 text-[10px] font-bold text-white"
                     >
-                      ×
-                    </button>
-                  </span>
-                ))}
+                      {CEK_LABEL[k]}: {chipTeks(f)}
+                      <button
+                        type="button"
+                        onClick={() => hapusCekCol(k)}
+                        className="rounded-full bg-white/20 px-1 text-[11px] leading-none hover:bg-white/40"
+                        aria-label="Hapus filter kolom"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  );
+                })}
                 {cekCari.trim() !== "" && (
                   <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-700 px-2.5 py-1 text-[10px] font-bold text-white">
                     CARI: {cekCari.trim()}
@@ -1520,44 +1548,55 @@ export default function HomePage() {
                   onClick={resetCekFilter}
                   className="rounded-lg border border-slate-200 px-2.5 py-1 text-[10px] font-bold text-slate-600 transition hover:bg-slate-50"
                 >
-                  Reset semua filter
+                  Reset semua
                 </button>
               </div>
             )}
 
-            {/* tabel selebar mungkin — SEMUA baris ditampilkan */}
-            <div className="mt-2 overflow-x-auto rounded-xl border border-slate-200">
-              <table className="w-full min-w-[2600px] text-left text-[11px]">
+            {/* tabel — judul kolom DIBEKUKAN (freeze) + kolom IDPEL beku */}
+            <div
+              ref={tabelRef}
+              className="mt-2 overflow-auto rounded-xl border border-slate-200"
+              style={{ maxHeight: "72vh" }}
+            >
+              <table className="w-full min-w-[2600px] border-separate border-spacing-0 text-left text-[11px]">
                 <thead>
-                  <tr className="border-b-2 border-red-800 bg-red-600 text-[10px] uppercase tracking-wide text-white">
-                    {CEK_TABLE.map((c) => {
-                      const bisaFilter =
-                        c.k === "unitup" || c.k === "tarif" || c.k === "dlpdLm" || c.k === "dlpd";
-                      const col = c.k as CekFilterCol;
-                      const aktif = bisaFilter ? (cekColPilihan[col] ?? []).length : 0;
+                  <tr className="text-[10px] uppercase tracking-wide">
+                    {CEK_TABLE.map((c, ci) => {
+                      const f = cekColF[c.k];
+                      const aktifN = f
+                        ? f.vals.length > 0
+                          ? f.vals.length
+                          : f.min !== "" || f.max !== "" || f.kosong
+                          ? 1
+                          : 0
+                        : 0;
                       return (
                         <th
                           key={c.k}
                           className={
-                            "whitespace-nowrap px-3 py-2.5 text-left " +
-                            (c.t === "num" || c.t === "pct" ? "text-right" : "")
+                            "sticky top-0 z-20 whitespace-nowrap border-b-2 border-red-800 bg-red-600 px-3 py-2.5 font-bold text-white " +
+                            (ci === 0 ? "sticky left-0 z-30 " : "") +
+                            (c.t === "num" || c.t === "pct" ? "text-right" : "text-left")
                           }
                         >
-                          {bisaFilter ? (
+                          {c.f ? (
                             <button
                               type="button"
-                              onClick={(e) => bukaCekPanel(col, e)}
-                              className="inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 font-bold transition hover:bg-red-500"
+                              onClick={(e) => bukaCekPanel(c.k, e)}
+                              className="inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 transition hover:bg-red-500"
                               title={`Filter ${c.label}`}
                             >
                               {c.label}
-                              {aktif > 0 && (
+                              {aktifN > 0 && (
                                 <span className="rounded-full bg-white px-1.5 py-0.5 text-[9px] font-extrabold text-red-700">
-                                  {aktif}
+                                  {aktifN}
                                 </span>
                               )}
                               <Filter
-                                className={"h-3 w-3 " + (aktif > 0 ? "text-white" : "text-red-200")}
+                                className={
+                                  "h-3 w-3 " + (aktifN > 0 ? "text-white" : "text-red-200")
+                                }
                               />
                             </button>
                           ) : (
@@ -1572,14 +1611,17 @@ export default function HomePage() {
                   {cekTampil.slice(0, cekMax).map((r, i) => (
                     <tr
                       key={`${r.idpel}-${i}`}
-                      className="border-b border-slate-100 transition last:border-0 hover:bg-red-50/30"
+                      className="group transition hover:bg-red-50/40"
                     >
-                      {CEK_TABLE.map((c) => (
+                      {CEK_TABLE.map((c, ci) => (
                         <td
                           key={c.k}
                           className={
-                            "whitespace-nowrap px-3 py-2 text-right " +
-                            (c.t === "txt" ? "text-left" : "")
+                            "whitespace-nowrap border-b border-slate-100 px-3 py-2 " +
+                            (ci === 0
+                              ? "sticky left-0 z-10 bg-white shadow-[2px_0_0_0_#e2e8f0] group-hover:bg-red-50/60"
+                              : "") +
+                            (c.t === "txt" ? " text-left" : " text-right")
                           }
                         >
                           {c.k === "nama" ? (
@@ -1599,7 +1641,10 @@ export default function HomePage() {
                   ))}
                   {cekTampil.length === 0 && (
                     <tr>
-                      <td colSpan={CEK_TABLE.length} className="px-4 py-8 text-center text-xs font-semibold text-slate-400">
+                      <td
+                        colSpan={CEK_TABLE.length}
+                        className="bg-white px-4 py-8 text-center text-xs font-semibold text-slate-400"
+                      >
                         Tidak ada baris yang cocok dengan filter.
                       </td>
                     </tr>
@@ -1608,7 +1653,7 @@ export default function HomePage() {
               </table>
             </div>
 
-            {/* penanda muat otomatis: semua baris tetap dimuat saat digulir */}
+            {/* penanda muat otomatis */}
             {cekMax < cekTampil.length && (
               <div ref={sentinelRef} className="flex items-center justify-center gap-2 py-3">
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400" />
@@ -1621,60 +1666,100 @@ export default function HomePage() {
         )}
 
         {!cekDone && !cekError && !cekLoading && (
-          <div className="mt-4 flex flex-col items-center justify-center rounded-xl bg-slate-50 py-10 text-center ring-1 ring-slate-200">
-            <ListChecks className="h-9 w-9 text-slate-300" />
-            <p className="mt-3 text-sm font-bold text-slate-500">Ceklis belum disusun</p>
+          <div className="mt-4 flex items-center justify-center gap-2 rounded-xl bg-slate-50 py-8 ring-1 ring-slate-200">
+            <ListChecks className="h-5 w-5 text-slate-300" />
+            <p className="text-xs font-bold text-slate-400">Ceklis belum disusun</p>
           </div>
         )}
 
-        {/* panel filter kolom (pilih BEBERAPA nilai, gaya AutoFilter Excel) */}
+        {/* panel filter kolom */}
         {cekBukaCol && (
           <>
             <div className="fixed inset-0 z-40" onClick={() => setCekBukaCol(null)} />
             <div
-              className="fixed z-50 w-60 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-2xl shadow-slate-900/25"
+              className="fixed z-50 w-64 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-2xl shadow-slate-900/25"
               style={{ left: cekPanelPos.x, top: cekPanelPos.y }}
             >
               <p className="px-1 pb-1.5 text-[10px] font-extrabold uppercase tracking-wide text-slate-400">
-                Filter {CEK_FILTER_LABEL[cekBukaCol]}
+                Filter {CEK_LABEL[cekBukaCol]}
               </p>
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                <input
-                  autoFocus
-                  value={cekCariCol}
-                  onChange={(e) => setCekCariCol(e.target.value)}
-                  placeholder="Cari nilai…"
-                  className="w-full rounded-lg border border-slate-200 py-1.5 pl-8 pr-2 text-xs text-slate-700 outline-none transition focus:border-slate-400"
-                />
-              </div>
-              <div className="mt-2 max-h-56 overflow-auto">
-                {cekListPanel.map((x) => {
-                  const terpilih = (cekColPilihan[cekBukaCol] ?? []).includes(x.v);
-                  return (
-                    <label
-                      key={x.v || "(kosong)"}
-                      className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={terpilih}
-                        onChange={() => toggleCekNilai(cekBukaCol, x.v)}
-                        className="h-3.5 w-3.5 accent-red-600"
-                      />
-                      <span className="min-w-0 flex-1 truncate">
-                        {x.v === "" ? "(kosong)" : x.v}
-                      </span>
-                      <span className="text-[10px] text-slate-400">{nf.format(x.n)}</span>
-                    </label>
-                  );
-                })}
-                {cekListPanel.length === 0 && (
-                  <p className="px-2 py-3 text-center text-[11px] text-slate-400">
-                    Tidak ada nilai yang cocok
-                  </p>
-                )}
-              </div>
+
+              {/* panel nilai (pilih BEBERAPA) */}
+              {cekUnik[cekBukaCol] && (
+                <>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <input
+                      autoFocus
+                      value={cekCariCol}
+                      onChange={(e) => setCekCariCol(e.target.value)}
+                      placeholder="Cari nilai…"
+                      className="w-full rounded-lg border border-slate-200 py-1.5 pl-8 pr-2 text-xs text-slate-700 outline-none transition focus:border-slate-400"
+                    />
+                  </div>
+                  <div className="mt-2 max-h-56 overflow-auto">
+                    {cekListPanel.map((x) => {
+                      const terpilih = (cekColF[cekBukaCol]?.vals ?? []).includes(x.v);
+                      return (
+                        <label
+                          key={x.v || "(kosong)"}
+                          className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={terpilih}
+                            onChange={() => toggleCekNilai(cekBukaCol, x.v)}
+                            className="h-3.5 w-3.5 accent-red-600"
+                          />
+                          <span className="min-w-0 flex-1 truncate">
+                            {x.v === "" ? "(kosong)" : x.v}
+                          </span>
+                          <span className="text-[10px] text-slate-400">{nf.format(x.n)}</span>
+                        </label>
+                      );
+                    })}
+                    {cekListPanel.length === 0 && (
+                      <p className="px-2 py-3 text-center text-[11px] text-slate-400">
+                        Tidak ada nilai yang cocok
+                      </p>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {/* panel rentang angka (min–max) */}
+              {!cekUnik[cekBukaCol] && (
+                <>
+                  <div className="grid grid-cols-2 gap-1.5 px-1">
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      value={cekColF[cekBukaCol]?.min ?? ""}
+                      onChange={(e) => setRange(cekBukaCol, "min", e.target.value)}
+                      placeholder="min"
+                      className="w-full rounded-lg border border-slate-200 py-1.5 px-2 text-xs tabular-nums text-slate-700 outline-none transition focus:border-slate-400"
+                    />
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      value={cekColF[cekBukaCol]?.max ?? ""}
+                      onChange={(e) => setRange(cekBukaCol, "max", e.target.value)}
+                      placeholder="maks"
+                      className="w-full rounded-lg border border-slate-200 py-1.5 px-2 text-xs tabular-nums text-slate-700 outline-none transition focus:border-slate-400"
+                    />
+                  </div>
+                  <label className="mt-2 flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50">
+                    <input
+                      type="checkbox"
+                      checked={cekColF[cekBukaCol]?.kosong ?? false}
+                      onChange={() => toggleKosong(cekBukaCol)}
+                      className="h-3.5 w-3.5 accent-red-600"
+                    />
+                    Hanya nilai kosong (—)
+                  </label>
+                </>
+              )}
+
               <div className="mt-2 flex gap-1.5 border-t border-slate-100 pt-2">
                 <button
                   type="button"
@@ -1688,7 +1773,7 @@ export default function HomePage() {
                   onClick={() => setCekBukaCol(null)}
                   className="flex-1 rounded-lg bg-slate-900 px-2 py-1.5 text-[10px] font-bold text-white transition hover:bg-slate-800"
                 >
-                  Terapkan
+                  Tutup
                 </button>
               </div>
             </div>
@@ -1696,185 +1781,151 @@ export default function HomePage() {
         )}
       </section>
 
-      {/* ================= RIWAYAT + GRAFIK ================= */}
-      <section className="mt-6 grid gap-6 xl:grid-cols-5">
-        {/* riwayat */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 xl:col-span-3">
-          <div className="mb-4 flex items-center justify-between">
-            <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-              <Database className="h-4 w-4 text-slate-600" />
-              Riwayat Upload
-            </h3>
+      {/* ================= RIWAYAT UPLOAD (ringkas + hapus) ================= */}
+      <section className="mt-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+            <Database className="h-4 w-4 text-slate-600" />
+            Riwayat Upload
+          </h3>
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={refreshHistory}
-              className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 transition hover:bg-slate-50"
+              title="Muat ulang riwayat"
+              className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50"
             >
               <RefreshCw className={"h-3.5 w-3.5 " + (loadingHistory ? "animate-spin" : "")} />
-              {loadingHistory ? "Memuat…" : "Muat ulang"}
+            </button>
+            <button
+              type="button"
+              onClick={hapusSemuaData}
+              disabled={hapusSibuk || riwayatGrup.length === 0}
+              className="flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-[11px] font-extrabold text-red-700 transition hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {hapusSibuk ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Trash2 className="h-3.5 w-3.5" />
+              )}
+              Hapus Semua
             </button>
           </div>
+        </div>
 
-          {dbError && (
-            <div className="mb-3 flex gap-2 rounded-xl bg-amber-50 p-3 ring-1 ring-amber-200">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-              <p className="text-[11px] leading-relaxed text-amber-800">
-                Riwayat belum dapat dimuat: {dbError}.
-              </p>
-            </div>
-          )}
+        {dbError && (
+          <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
+            {dbError}
+          </p>
+        )}
 
-          <div className="overflow-x-auto rounded-xl border border-slate-200">
-            <table className="w-full min-w-[620px] text-left text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
-                  <th className="px-4 py-3">Waktu</th>
-                  <th className="px-4 py-3">Jenis</th>
-                  <th className="px-4 py-3">BLTH</th>
-                  <th className="px-4 py-3">Nama File</th>
-                  <th className="px-4 py-3 text-right">Jumlah Baris</th>
-                </tr>
-              </thead>
-              <tbody>
-                {loadingHistory && history.length === 0 &&
-                  [1, 2, 3, 4, 5].map((i) => (
-                    <tr key={i} className="border-b border-slate-100 last:border-0">
-                      {[1, 2, 3, 4, 5].map((c) => (
-                        <td key={c} className="px-4 py-3">
-                          <div className="h-3 animate-pulse rounded bg-slate-100" />
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                {!loadingHistory && history.length === 0 && (
-                  <tr>
-                    <td colSpan={5} className="px-4 py-10 text-center">
-                      <UploadCloud className="mx-auto h-8 w-8 text-slate-300" />
-                      <p className="mt-2 text-sm font-bold text-slate-500">
-                        Belum ada data upload
-                      </p>
-                    </td>
-                  </tr>
-                )}
-                {history.map((h) => (
-                  <tr
-                    key={h.id}
-                    className="border-b border-slate-100 transition last:border-0 hover:bg-slate-50/80"
-                  >
-                    <td className="whitespace-nowrap px-4 py-2.5 text-slate-500">
-                      {new Date(h.uploaded_at).toLocaleString("id-ID")}
-                    </td>
-                    <td className="whitespace-nowrap px-4 py-2.5">
-                      <span
-                        className={
-                          "rounded-md px-2 py-1 text-[10px] font-extrabold " +
-                          (h.jenis === "DPM"
-                            ? "bg-sky-100 text-sky-700"
-                            : "bg-emerald-100 text-emerald-700")
-                        }
-                      >
-                        {h.jenis}
-                      </span>
-                    </td>
-                    <td className="whitespace-nowrap px-4 py-2.5 text-slate-600">
-                      {blthLabel(h.blth)}
-                    </td>
-                    <td className="max-w-[240px] px-4 py-2.5 text-slate-500">
-                      <span className="block truncate" title={h.filename ?? ""}>
-                        {h.filename ?? "-"}
-                      </span>
-                    </td>
-                    <td className="px-4 py-2.5 text-right font-extrabold text-slate-700">
-                      {h.row_count != null ? nf.format(h.row_count) : "-"}
-                    </td>
+        <div className="mt-3 overflow-x-auto rounded-xl border border-slate-200">
+          <table className="w-full min-w-[680px] text-left text-[11px]">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-[9px] uppercase tracking-wide text-slate-400">
+                <th className="px-3 py-2 text-left font-bold">Waktu</th>
+                <th className="px-3 py-2 text-left font-bold">Jenis</th>
+                <th className="px-3 py-2 text-left font-bold">BLTH</th>
+                <th className="px-3 py-2 text-left font-bold">File</th>
+                <th className="px-3 py-2 text-right font-bold">Baris</th>
+                <th className="w-10 px-2 py-2" />
+              </tr>
+            </thead>
+            <tbody>
+              {loadingHistory && riwayatGrup.length === 0 &&
+                [1, 2, 3, 4].map((i) => (
+                  <tr key={i} className="border-b border-slate-100 last:border-0">
+                    {[1, 2, 3, 4, 5, 6].map((c) => (
+                      <td key={c} className="px-3 py-2.5">
+                        <div className="h-3 animate-pulse rounded bg-slate-100" />
+                      </td>
+                    ))}
                   </tr>
                 ))}
-              </tbody>
-            </table>
-          </div>
+              {!loadingHistory && riwayatGrup.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="px-3 py-6 text-center">
+                    <p className="text-xs font-bold text-slate-400">Belum ada data upload</p>
+                  </td>
+                </tr>
+              )}
+              {riwayatTampil.map((g) => (
+                <tr
+                  key={g.key}
+                  className="border-b border-slate-100 transition last:border-0 hover:bg-slate-50/80"
+                >
+                  <td className="whitespace-nowrap px-3 py-2 text-slate-500">
+                    {waktuFmt.format(new Date(g.waktu))}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2">
+                    <span
+                      className={
+                        "rounded-md px-1.5 py-0.5 text-[9px] font-extrabold " +
+                        (g.jenis === "DPM"
+                          ? "bg-sky-100 text-sky-700"
+                          : "bg-emerald-100 text-emerald-700")
+                      }
+                    >
+                      {g.jenis}
+                    </span>
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2 font-semibold text-slate-600">
+                    {blthLabel(g.blth)}
+                  </td>
+                  <td className="max-w-[300px] px-3 py-2 text-slate-500">
+                    <span className="block truncate" title={g.filename + (g.bagian > 1 ? ` · ${g.bagian} bagian` : "")}>
+                      {g.filename}
+                      {g.bagian > 1 && (
+                        <span className="ml-1 text-[9px] font-bold text-slate-400">
+                          ×{g.bagian}
+                        </span>
+                      )}
+                    </span>
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2 text-right font-extrabold tabular-nums text-slate-700">
+                    {nf.format(g.baris)}
+                  </td>
+                  <td className="px-2 py-2 text-right">
+                    <button
+                      type="button"
+                      disabled={hapusSibuk}
+                      onClick={() => hapusData(g.key, g.filename)}
+                      title={`Hapus data: ${g.filename}`}
+                      className="rounded-lg p-1.5 text-slate-400 transition hover:bg-red-50 hover:text-red-600 disabled:opacity-40"
+                    >
+                      {hapusSibuk ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
 
-        {/* grafik */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 xl:col-span-2">
-          <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-            <BarChart3 className="h-4 w-4 text-emerald-600" />
-            Sebaran Baris Data per Jenis File
-          </h3>
-          {stats.totalBaris === 0 ? (
-            <div className="flex h-64 flex-col items-center justify-center text-center">
-              <BarChart3 className="h-10 w-10 text-slate-300" />
-              <p className="mt-3 text-sm font-bold text-slate-500">
-                Belum ada data untuk digrafikkan
-              </p>
-            </div>
-          ) : (
-            <div className="mt-3 h-64">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={chartData} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="gradBar" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#10b981" />
-                      <stop offset="100%" stopColor="#0d9488" />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
-                  <XAxis
-                    dataKey="jenis"
-                    interval={0}
-                    tick={{ fontSize: 10, fill: "#64748b" }}
-                    axisLine={{ stroke: "#cbd5e1" }}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    tick={{ fontSize: 10, fill: "#64748b" }}
-                    axisLine={false}
-                    tickLine={false}
-                    tickFormatter={(v: number) => (v >= 1000 ? `${Math.round(v / 1000)}rb` : `${v}`)}
-                  />
-                  <Tooltip
-                    cursor={{ fill: "rgba(16,185,129,0.07)" }}
-                    contentStyle={{
-                      borderRadius: 12,
-                      border: "1px solid #e2e8f0",
-                      boxShadow: "0 8px 24px rgba(15,23,42,0.08)",
-                      fontSize: 12,
-                    }}
-                    formatter={(value) => [nf.format(Number(value)), "Baris data"]}
-                    labelFormatter={(label) => `Jenis ${label}`}
-                  />
-                  <Bar dataKey="baris" fill="url(#gradBar)" radius={[6, 6, 0, 0]} maxBarSize={34} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-        </div>
+        {riwayatGrup.length > 8 && (
+          <button
+            type="button"
+            onClick={() => setRiwayatBuka((v) => !v)}
+            className="mt-2 w-full rounded-lg border border-slate-200 py-1.5 text-[10px] font-bold text-slate-500 transition hover:bg-slate-50"
+          >
+            {riwayatBuka
+              ? "Tampilkan lebih sedikit"
+              : `Tampilkan semua (${riwayatGrup.length})`}
+          </button>
+        )}
       </section>
 
-      {/* animasi & efek css halaman ini */}
+      {/* efek css halaman ini */}
       <style>{`
-@keyframes auroraDrift {
-  0% { transform: translate(0, 0) scale(1); }
-  50% { transform: translate(48px, -36px) scale(1.18); }
-  100% { transform: translate(-36px, 24px) scale(0.92); }
-}
-@keyframes floatY {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-7px); }
-}
 @keyframes shimmerBar {
   0% { background-position: -1.5rem 0; }
   100% { background-position: 1.5rem 0; }
 }
-.aurora { position: absolute; border-radius: 9999px; filter: blur(64px); will-change: transform; }
-.aurora-1 { width: 20rem; height: 20rem; background: rgba(59, 110, 247, 0.45); animation: auroraDrift 16s ease-in-out infinite alternate; }
-.aurora-2 { width: 16rem; height: 16rem; background: rgba(16, 185, 129, 0.32); animation: auroraDrift 19s ease-in-out infinite alternate-reverse; }
-.aurora-3 { width: 14rem; height: 14rem; background: rgba(56, 189, 248, 0.32); animation: auroraDrift 22s ease-in-out infinite alternate; }
-.dotgrid {
-  background-image: radial-gradient(circle at 1px 1px, rgba(255,255,255,0.13) 1px, transparent 0);
-  background-size: 22px 22px;
-}
-.floaty { animation: floatY 3.2s ease-in-out infinite; }
-.p-track { height: 0.625rem; border-radius: 9999px; background: #f1f5f9; overflow: hidden; }
+.p-track { height: 0.5rem; border-radius: 9999px; background: #f1f5f9; overflow: hidden; }
 .p-fill { height: 100%; border-radius: 9999px; background: linear-gradient(90deg, #10b981, #0d9488); transition: width 0.35s ease; }
 .p-shim {
   height: 100%; width: 100%; border-radius: 9999px;
