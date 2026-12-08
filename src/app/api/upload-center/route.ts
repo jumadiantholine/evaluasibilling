@@ -5,17 +5,25 @@ import { createClient } from "@supabase/supabase-js";
 export const dynamic = "force-dynamic";
 
 /* ============================================================
-   API UPLOAD CENTER - CEK DPM Evaluasi Billing
-   POST : upload file Sorek (dengan ulp + blth)
+   API UPLOAD CENTER - CEK DPM Evaluasi Billing (level UP3)
+   POST : unggah Excel SOREK atau DPM - jenis dikenali otomatis
+          (header boleh di baris mana pun; BTH->BLTH, TARIP->TARIF)
    GET  : riwayat upload terbaru (100 data)
    ============================================================ */
 
-const ULP_VALID = ["51670", "51671", "51672", "51673", "51675"];
-
-const REQUIRED = ["BLTH", "IDPEL", "DAYA", "JAMNYALA", "PEMKWH"]; // + TARIF
+/** Alias nama kolom file asli PLN -> nama standar */
+const ALIAS: Record<string, string> = {
+  BTH: "BLTH",
+  TARIP: "TARIF",
+};
 
 function norm(v: unknown): string {
   return String(v ?? "").trim().toUpperCase();
+}
+
+function num(v: unknown): number {
+  const n = Number(String(v ?? "").replace(/[^\d.-]/g, ""));
+  return Number.isFinite(n) ? n : 0;
 }
 
 /** 202611 -> 202610 (bulan sebelumnya) */
@@ -46,30 +54,13 @@ function getSupabase() {
 export async function POST(req: NextRequest) {
   try {
     const form = await req.formData();
-    const ulp = String(form.get("ulp") ?? "");
     const blth = String(form.get("blth") ?? "");
-    const jenis = String(form.get("jenis") ?? "").toUpperCase();
     const file = form.get("file");
 
-    /* --- validasi input dasar --- */
-    if (!ULP_VALID.includes(ulp)) {
-      return NextResponse.json(
-        { ok: false, error: "ULP tidak valid. Pilih salah satu dari 5 ULP." },
-        { status: 400 }
-      );
-    }
+    /* --- validasi input dasar (tanpa ULP: upload level UP3) --- */
     if (!/^\d{6}$/.test(blth)) {
       return NextResponse.json(
         { ok: false, error: "BLTH tidak valid (format YYYYMM, contoh 202611)." },
-        { status: 400 }
-      );
-    }
-    if (jenis !== "SOREK") {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: "Jenis upload tidak dikenal. Aplikasi ini hanya menerima file Sorek.",
-        },
         { status: 400 }
       );
     }
@@ -95,59 +86,86 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
-    const ws = wb.Sheets[wb.SheetNames[0]];
-    if (!ws) {
-      return NextResponse.json(
-        { ok: false, error: "File tidak berisi sheet data." },
-        { status: 400 }
-      );
+
+    /* --- cari sheet + baris header yang memuat kolom IDPEL --- */
+    let headers: string[] = [];
+    let rows: Record<string, unknown>[] = [];
+    let sheetPakai = "";
+    for (const name of wb.SheetNames) {
+      const ws = wb.Sheets[name];
+      if (!ws) continue;
+      const aoa = XLSX.utils.sheet_to_json<unknown[]>(ws, {
+        header: 1,
+        defval: "",
+        raw: true,
+      });
+      let headerIdx = -1;
+      for (let i = 0; i < Math.min(aoa.length, 20); i++) {
+        const cells = (aoa[i] ?? []).map(norm);
+        if (cells.includes("IDPEL")) {
+          headerIdx = i;
+          break;
+        }
+      }
+      if (headerIdx < 0) continue;
+
+      const raw = (aoa[headerIdx] ?? [])
+        .map(norm)
+        .map((h) => ALIAS[h] ?? h);
+      const dataRows: Record<string, unknown>[] = [];
+      for (let i = headerIdx + 1; i < aoa.length; i++) {
+        const line = aoa[i] ?? [];
+        if (!line.some((c) => String(c ?? "").trim() !== "")) continue;
+        const o: Record<string, unknown> = {};
+        raw.forEach((h, j) => {
+          if (h) o[h] = line[j];
+        });
+        dataRows.push(o);
+      }
+      if (dataRows.length === 0) continue;
+
+      headers = raw.filter(Boolean);
+      rows = dataRows;
+      sheetPakai = name;
+      break;
     }
 
-    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, {
-      defval: "",
-      raw: true,
-    });
     if (rows.length === 0) {
       return NextResponse.json(
         {
           ok: false,
           error:
-            "Sheet pertama kosong — tidak ada baris data. Unduh template standar dan isi mulai baris 2.",
+            "Kolom IDPEL tidak ditemukan pada 20 baris pertama sheet mana pun. Pastikan file memuat kolom IDPEL (standar Sorek/DPM).",
         },
         { status: 400 }
       );
     }
 
-    /* --- cek kolom standar --- */
-    const headers = Object.keys(rows[0]).map(norm);
-    let missing = REQUIRED.filter((r) => !headers.includes(r));
-    // kolom tarif: cukup TARIF. Jika file export lama memakai TARIP,
-    // tetap diterima dan otomatis diubah menjadi TARIF saat disimpan.
-    const tarifActual =
-      Object.keys(rows[0]).find((k) => norm(k) === "TARIF") ??
-      Object.keys(rows[0]).find((k) => norm(k) === "TARIP");
-    if (!tarifActual) {
-      missing.push("TARIF");
-    }
-    if (missing.length > 0) {
+    /* --- kenali jenis file secara otomatis --- */
+    const H = new Set(headers);
+    let jenis = "";
+    if (H.has("JAMNYALA") && H.has("PEMKWH")) jenis = "SOREK";
+    else if (H.has("NAMA") && (H.has("NOPEL") || H.has("UNITUP"))) jenis = "DPM";
+    else if (H.has("FKMKWH") || H.has("SLALWBP") || H.has("DLPD")) jenis = "DPM";
+    else if (H.has("PEMKWH")) jenis = "SOREK";
+
+    if (!jenis) {
       return NextResponse.json(
         {
           ok: false,
           error:
-            "File TIDAK SESUAI format standar Sorek. Kolom wajib tidak ditemukan: " +
-            missing.join(", ") +
-            ". Unduh template Excel standar dari halaman (tombol 'Unduh Template'), isi sesuai kolom template, lalu upload ulang.",
+            "Jenis file tidak dikenali. Sorek memuat kolom BLTH/BTH, IDPEL, TARIF, DAYA, JAMNYALA, PEMKWH. DPM memuat kolom BLTH, IDPEL, NOPEL, NAMA, UNITUP, dst.",
         },
         { status: 400 }
       );
     }
 
-    /* --- pemeriksaan kualitas data (peringatan, tidak menggagalkan) --- */
-    const issues: string[] = [];
-    const col = (name: string): string | undefined => {
-      const key = Object.keys(rows[0]).find((k) => norm(k) === name);
-      return key;
-    };
+    /* --- peringatan kualitas data (tidak menggagalkan) --- */
+    const issues: string[] = [
+      `Jenis terdeteksi: ${jenis} (sheet "${sheetPakai}").`,
+    ];
+    const col = (name: string): string | undefined =>
+      Object.keys(rows[0]).find((k) => norm(k) === name);
 
     const blthKey = col("BLTH");
     if (blthKey) {
@@ -178,17 +196,23 @@ export async function POST(req: NextRequest) {
       if (dup > 0) issues.push(`${dup} baris IDPEL duplikat terdeteksi.`);
     }
 
-    /* --- samakan nama kolom tarif menjadi TARIF --- */
-    if (tarifActual && tarifActual !== "TARIF") {
-      for (const r of rows) {
-        if (tarifActual in r) {
-          r["TARIF"] = r[tarifActual];
-          delete r[tarifActual];
-        }
+    if (jenis === "DPM") {
+      const sl = col("SLALWBP");
+      const si = col("SAHLWBP");
+      if (sl && si) {
+        const terbalik = rows.filter((r) => {
+          const a = num(r[sl]);
+          const b = num(r[si]);
+          return a > 0 && b > 0 && b < a;
+        }).length;
+        if (terbalik > 0)
+          issues.push(
+            `${terbalik} baris stan LALU-INI terbalik (stan ini < stan lalu).`
+          );
       }
     }
 
-    /* --- simpan ke Supabase --- */
+    /* --- simpan ke Supabase (ulp UP3, mencakup semua unit) --- */
     const MAX_ROWS = 50000;
     const disimpan = rows.slice(0, MAX_ROWS);
     if (rows.length > MAX_ROWS) {
@@ -199,7 +223,7 @@ export async function POST(req: NextRequest) {
 
     const supabase = getSupabase();
     const { error: dbError } = await supabase.from("dpm_uploads").insert({
-      ulp,
+      ulp: "UP3",
       blth,
       jenis,
       filename: file.name,
@@ -214,7 +238,7 @@ export async function POST(req: NextRequest) {
           {
             ok: false,
             error:
-              "Tabel 'dpm_uploads' belum ada di Supabase. Jalankan dulu SQL pembuat tabel (lihat INSTRUKSI.txt langkah Supabase), lalu upload ulang.",
+              "Tabel 'dpm_uploads' belum ada di Supabase. Jalankan dulu SQL pembuat tabel, lalu upload ulang.",
           },
           { status: 500 }
         );
@@ -240,6 +264,8 @@ export async function POST(req: NextRequest) {
       rowCount: rows.length,
       issues,
       preview: rows.slice(0, 10),
+      jenis,
+      blth,
     });
   } catch (e) {
     return NextResponse.json(

@@ -46,7 +46,7 @@ export async function GET(_req: NextRequest) {
 
     const rows: Array<{
       _id: number;
-      ulp: string;
+      jenis: string;
       blth: string;
       idpel: string;
       tarif: string;
@@ -66,7 +66,7 @@ export async function GET(_req: NextRequest) {
         }
         rows.push({
           _id: u.id,
-          ulp: String(u.ulp ?? ""),
+          jenis: String(u.jenis ?? ""),
           blth: String(u.blth ?? ""),
           idpel: String(r["IDPEL"] ?? "").trim(),
           tarif: String(r["TARIF"] ?? r["TARIP"] ?? "").trim(),

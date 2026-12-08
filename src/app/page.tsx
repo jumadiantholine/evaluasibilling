@@ -25,6 +25,7 @@ import {
   FileSpreadsheet,
   Filter,
   Info,
+  ListChecks,
   Loader2,
   MapPin,
   RefreshCw,
@@ -38,20 +39,10 @@ import {
 
 /* ============================================================
    CEK DPM - Evaluasi Billing : Pusat Upload Sorek (UP3)
-   - Pilih ULP (5 unit) + BLTH terlebih dahulu
-   - Upload Sorek dengan template standar
-   - Statistik, grafik, riwayat, notifikasi toast
+   - Pilih BLTH terlebih dahulu (level UP3, mencakup 5 ULP)
+   - Satu menu upload: Sorek / DPM dikenali otomatis
+   - Data Explorer filter gaya Excel + Ceklis Evaluasi
    ============================================================ */
-
-type Ulp = { code: string; name: string };
-
-const ULP_OPTIONS: Ulp[] = [
-  { code: "51670", name: "Banyuwangi Kota" },
-  { code: "51671", name: "Rogojampi" },
-  { code: "51672", name: "Muncar" },
-  { code: "51673", name: "Genteng" },
-  { code: "51675", name: "Jajag" },
-];
 
 const BULAN = [
   "Januari", "Februari", "Maret", "April", "Mei", "Juni",
@@ -115,6 +106,8 @@ type UploadResult = {
   issues?: string[];
   preview?: Record<string, unknown>[];
   error?: string;
+  jenis?: string;
+  blth?: string;
 };
 
 type HistoryRow = {
@@ -133,7 +126,7 @@ type Phase = "idle" | "uploading" | "done" | "error";
 
 type BarisData = {
   _id: number;
-  ulp: string;
+  jenis: string;
   blth: string;
   idpel: string;
   tarif: string;
@@ -144,12 +137,12 @@ type BarisData = {
 };
 
 const EXP_COLS = [
-  "ulp", "blth", "idpel", "tarif", "daya", "jamnyala", "pemkwh", "filename",
+  "jenis", "blth", "idpel", "tarif", "daya", "jamnyala", "pemkwh", "filename",
 ] as const;
 type ExpCol = (typeof EXP_COLS)[number];
 
 const EXP_LABEL: Record<ExpCol, string> = {
-  ulp: "ULP",
+  jenis: "JENIS",
   blth: "BLTH",
   idpel: "IDPEL",
   tarif: "TARIF",
@@ -163,7 +156,7 @@ const EXP_NUM = new Set<string>(["daya", "jamnyala", "pemkwh"]);
 const EXP_MAX_UNIK = 500;
 
 function expVal(r: BarisData, c: ExpCol): string {
-  if (c === "ulp") return r.ulp;
+  if (c === "jenis") return r.jenis;
   if (c === "blth") return r.blth;
   if (c === "idpel") return r.idpel;
   if (c === "tarif") return r.tarif;
@@ -173,19 +166,46 @@ function expVal(r: BarisData, c: ExpCol): string {
   return r.filename ?? "";
 }
 
-function ulpTampil(v: string): string {
-  const nm = ULP_OPTIONS.find((u) => u.code === v)?.name;
-  return nm ? `${v} · ${nm}` : v;
-}
-
 function expTampil(r: BarisData, c: ExpCol): string {
   const v = expVal(r, c);
   if (v === "") return "—";
   if (c === "blth") return blthLabel(v);
-  if (c === "ulp") return ulpTampil(v);
+  if (c === "jenis") return v;
   if (EXP_NUM.has(c)) return nf.format(Number(v));
   return v;
 }
+
+/* ---------- ceklis evaluasi ---------- */
+
+type CeklisRow = {
+  idpel: string;
+  nopel: string;
+  nama: string;
+  unitup: string;
+  kel: string;
+  pecahan: boolean;
+  dlpdLm: number | null;
+  dlpd: number | null;
+  cekStan: string;
+  dayaLalu: number | null;
+  kwhLalu: number | null;
+  jnLalu: number | null;
+  kwhIni: number | null;
+  jnReal: number | null;
+  gap: number | null;
+  prosentase: number | null;
+  cekPecahan: string;
+  gapEmin: string | null;
+  pdBongkar: string | null;
+  stanGamet: string | null;
+  pecahanVsIni: string | null;
+};
+
+const CEK_COLS = [
+  "DLPD LM", "DLPD", "CEK STAN LALU INI", "DAYA LALU", "KWH LALU", "JN LALU",
+  "KWH INI", "JN REAL", "GAP", "PROSENTASE", "CEK PECAHAN", "GAP EMIN",
+  "PD BONGKAR PASANG", "STAN PASANG GAMET TIDAK 0", "PECAHAN VS INI",
+];
 
 /* ---------- upload dengan progress sungguhan (XHR) ---------- */
 
@@ -279,7 +299,6 @@ function StatCard({
 
 export default function HomePage() {
   const months = useMemo(monthOptions, []);
-  const [ulp, setUlp] = useState<string>("");
   const [blth, setBlth] = useState<string>(months[0]?.value ?? "");
   const [file, setFile] = useState<File | null>(null);
   const [phase, setPhase] = useState<Phase>("idle");
@@ -305,6 +324,21 @@ export default function HomePage() {
   const [panelPos, setPanelPos] = useState({ x: 0, y: 0 });
   const [cariCol, setCariCol] = useState("");
   const [maxTampil, setMaxTampil] = useState(100);
+
+  /* ---- ceklis evaluasi ---- */
+  const [cekLalu, setCekLalu] = useState<string>(months[1]?.value ?? "");
+  const [cekIni, setCekIni] = useState<string>(months[0]?.value ?? "");
+  const [cekRows, setCekRows] = useState<CeklisRow[]>([]);
+  const [cekRing, setCekRing] = useState({ total: 0, terbalik: 0, gamet: 0, pb: 0 });
+  const [cekSumber, setCekSumber] = useState<{
+    laluDpm: number; laluSorek: number; iniDpm: number; iniSorek: number;
+  } | null>(null);
+  const [cekLoading, setCekLoading] = useState(false);
+  const [cekError, setCekError] = useState<string | null>(null);
+  const [cekDone, setCekDone] = useState(false);
+  const [cekCari, setCekCari] = useState("");
+  const [cekStatus, setCekStatus] = useState<"SEMUA" | "TERBALIK" | "BENAR">("SEMUA");
+  const [cekMax, setCekMax] = useState(300);
 
   /* jam hidup (WIB) */
   useEffect(() => {
@@ -363,9 +397,12 @@ export default function HomePage() {
     setMaxTampil(100);
   }, [pilihan]);
 
-  const siap = ulp !== "" && blth !== "";
+  useEffect(() => {
+    setCekMax(300);
+  }, [cekRows, cekStatus, cekCari]);
+
+  const siap = blth !== "";
   const locked = phase === "uploading";
-  const ulpName = ULP_OPTIONS.find((u) => u.code === ulp)?.name;
 
   function pickFile(f: File | null) {
     setFile(f);
@@ -382,9 +419,7 @@ export default function HomePage() {
     const t0 = performance.now();
     try {
       const fd = new FormData();
-      fd.append("ulp", ulp);
       fd.append("blth", blth);
-      fd.append("jenis", "SOREK");
       fd.append("file", file);
       const { httpOk, json } = await xhrUpload(fd, setPct);
       setPct(100);
@@ -394,7 +429,7 @@ export default function HomePage() {
         setPhase("done");
         setResult(json);
         toast.success(`${nf.format(json.rowCount ?? 0)} baris data tersimpan`, {
-          description: `${ulpName ?? ulp} · BLTH ${blth} · ${(ms / 1000).toFixed(1)} detik`,
+          description: `File ${json.jenis ?? "-"} · BLTH ${blth} · ${(ms / 1000).toFixed(1)} detik`,
         });
         refreshHistory();
         refreshRows();
@@ -451,12 +486,12 @@ export default function HomePage() {
   }
 
   function eksporCsv() {
-    const head = ["ULP", "BLTH", "IDPEL", "TARIF", "DAYA", "JAMNYALA", "PEMKWH", "SUMBER"];
+    const head = ["JENIS", "BLTH", "IDPEL", "TARIF", "DAYA", "JAMNYALA", "PEMKWH", "SUMBER"];
     const esc = (s: unknown) => `"${String(s ?? "").replace(/"/g, '""')}"`;
     const lines = [head.join(";")];
     for (const r of barisTersaring) {
       lines.push(
-        [r.ulp, r.blth, r.idpel, r.tarif, r.daya, r.jamnyala, r.pemkwh, r.filename ?? ""]
+        [r.jenis, r.blth, r.idpel, r.tarif, r.daya, r.jamnyala, r.pemkwh, r.filename ?? ""]
           .map(esc)
           .join(";")
       );
@@ -475,21 +510,78 @@ export default function HomePage() {
     });
   }
 
+  /* ---------- ceklis evaluasi ---------- */
+
+  async function susunCeklis() {
+    if (cekLalu === cekIni || cekLoading) return;
+    setCekLoading(true);
+    setCekError(null);
+    try {
+      const res = await fetch(`/api/ceklis?lalu=${cekLalu}&ini=${cekIni}`, {
+        cache: "no-store",
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        rows?: CeklisRow[];
+        ringkasan?: { total: number; terbalik: number; gamet: number; pb: number };
+        sumber?: { laluDpm: number; laluSorek: number; iniDpm: number; iniSorek: number };
+        error?: string;
+      };
+      if (json.ok === false) {
+        setCekError(json.error ?? "Gagal menyusun ceklis.");
+        setCekRows([]);
+        setCekDone(false);
+        toast.error("Ceklis gagal disusun", { description: json.error ?? "" });
+      } else {
+        setCekRows(json.rows ?? []);
+        setCekRing(json.ringkasan ?? { total: (json.rows ?? []).length, terbalik: 0, gamet: 0, pb: 0 });
+        setCekSumber(json.sumber ?? null);
+        setCekDone(true);
+        toast.success("Ceklis tersusun", {
+          description: `${nf.format(json.rows?.length ?? 0)} baris IDPEL diperiksa`,
+        });
+      }
+    } catch {
+      setCekError("Tidak dapat menghubungi server saat menyusun ceklis.");
+      setCekDone(false);
+    } finally {
+      setCekLoading(false);
+    }
+  }
+
+  const cekTampil = useMemo(() => {
+    const q = cekCari.trim().toLowerCase();
+    return cekRows.filter((r) => {
+      if (cekStatus !== "SEMUA" && r.cekStan !== cekStatus) return false;
+      if (!q) return true;
+      return (
+        r.idpel.includes(q) ||
+        r.nopel.toLowerCase().includes(q) ||
+        r.nama.toLowerCase().includes(q)
+      );
+    });
+  }, [cekRows, cekCari, cekStatus]);
+
+  const fmtN = (v: number | null | undefined) =>
+    v === null || v === undefined ? "—" : nf.format(v);
+  const fmtPct = (v: number | null | undefined) =>
+    v === null || v === undefined ? "—" : v.toFixed(2).replace(".", ",") + "%";
+
   /* ---------- statistik & grafik dari riwayat ---------- */
   const stats = useMemo(() => {
     const totalUpload = history.length;
     const totalBaris = history.reduce((s, h) => s + (h.row_count ?? 0), 0);
-    const ulpAktif = new Set(history.map((h) => h.ulp)).size;
+    const periode = new Set(history.map((h) => h.blth)).size;
     const blthIni = history.filter((h) => h.blth === (months[0]?.value ?? "")).length;
-    return { totalUpload, totalBaris, ulpAktif, blthIni };
+    return { totalUpload, totalBaris, periode, blthIni };
   }, [history, months]);
 
   const chartData = useMemo(
     () =>
-      ULP_OPTIONS.map((u) => ({
-        ulp: u.name,
+      ["SOREK", "DPM"].map((j) => ({
+        jenis: j,
         baris: history
-          .filter((h) => h.ulp === u.code)
+          .filter((h) => h.jenis === j)
           .reduce((s, h) => s + (h.row_count ?? 0), 0),
       })),
     [history]
@@ -576,7 +668,7 @@ export default function HomePage() {
             </span>
             <span className="inline-flex items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-xs font-semibold text-slate-200 ring-1 ring-white/10 backdrop-blur">
               <MapPin className="h-3.5 w-3.5 text-emerald-300" />
-              Melayani 5 ULP
+              Level UP3 · 5 ULP
             </span>
           </motion.div>
         </div>
@@ -594,7 +686,7 @@ export default function HomePage() {
             <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-[13px] font-extrabold text-white">
               1
             </span>
-            Pilih Unit &amp; Periode
+            Pilih Periode (BLTH)
           </h2>
           <span
             className={
@@ -607,61 +699,23 @@ export default function HomePage() {
             {siap ? (
               <>
                 <CheckCircle2 className="h-3.5 w-3.5" />
-                {ulpName} · BLTH {blth}
+                BLTH {blth}
               </>
             ) : (
               <>
                 <AlertTriangle className="h-3.5 w-3.5" />
-                Pilih ULP &amp; BLTH dulu
+                Pilih BLTH dulu
               </>
             )}
           </span>
         </div>
 
-        {/* ULP sebagai tombol pilihan (bukan dropdown) */}
-        <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-slate-400">
-          ULP (Unit Layanan Pelanggan)
+        <p className="text-[11px] leading-relaxed text-slate-500">
+          Upload bersifat level <b>UP3 Banyuwangi</b> — satu file mencakup
+          seluruh 5 ULP (51670 Banyuwangi Kota, 51671 Rogojampi, 51672 Muncar,
+          51673 Genteng, 51675 Jajag). Jenis file SOREK / DPM dikenali otomatis
+          saat diunggah; tidak perlu memilih ULP.
         </p>
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
-          {ULP_OPTIONS.map((u) => {
-            const active = ulp === u.code;
-            return (
-              <motion.button
-                key={u.code}
-                type="button"
-                disabled={locked}
-                whileTap={{ scale: 0.96 }}
-                onClick={() => setUlp(u.code)}
-                className={
-                  "relative overflow-hidden rounded-xl border-2 px-3 py-3 text-left transition-all disabled:cursor-not-allowed disabled:opacity-60 " +
-                  (active
-                    ? "border-slate-900 bg-slate-900 shadow-lg shadow-slate-900/25"
-                    : "border-slate-200 bg-slate-50 hover:-translate-y-0.5 hover:border-slate-400 hover:bg-white hover:shadow-md")
-                }
-              >
-                {active && (
-                  <CheckCircle2 className="absolute right-2 top-2 h-4 w-4 text-emerald-400" />
-                )}
-                <p
-                  className={
-                    "font-mono text-sm font-extrabold " +
-                    (active ? "text-white" : "text-slate-700")
-                  }
-                >
-                  {u.code}
-                </p>
-                <p
-                  className={
-                    "mt-0.5 text-[11px] font-semibold leading-tight " +
-                    (active ? "text-slate-300" : "text-slate-500")
-                  }
-                >
-                  {u.name}
-                </p>
-              </motion.button>
-            );
-          })}
-        </div>
 
         {/* BLTH */}
         <div className="mt-5 grid gap-4 sm:grid-cols-2">
@@ -769,10 +823,10 @@ export default function HomePage() {
               }
             />
             <p className="mt-2.5 text-sm font-bold text-slate-700">
-              Tarik file Excel ke sini
+              Tarik file Excel ke sini — Sorek atau DPM
             </p>
             <p className="mt-0.5 text-[11px] text-slate-400">
-              atau klik untuk memilih file (.xlsx / .xls)
+              satu menu untuk semua: jenis file dikenali otomatis (.xlsx / .xls)
             </p>
           </label>
 
@@ -798,7 +852,7 @@ export default function HomePage() {
           </motion.button>
           {!siap && (
             <p className="mt-2 text-center text-[11px] font-semibold text-amber-600">
-              Pilih ULP dan BLTH dulu di Langkah 1 untuk membuka tombol unggah.
+              Pilih BLTH dulu di Langkah 1 untuk membuka tombol unggah.
             </p>
           )}
 
@@ -831,7 +885,7 @@ export default function HomePage() {
                 </p>
               </div>
               <p className="mt-1 text-[11px] text-emerald-700">
-                {ulpName} ({ulp}) · BLTH {blth} · {(durasi / 1000).toFixed(1)} detik
+                File {result.jenis ?? "-"} · BLTH {result.blth ?? blth} · {(durasi / 1000).toFixed(1)} detik
               </p>
               {(result.issues ?? []).length > 0 && (
                 <ul className="mt-2 space-y-1 rounded-xl bg-white/70 p-2.5">
@@ -904,17 +958,34 @@ export default function HomePage() {
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 lg:col-span-2">
           <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
             <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
-            Standar File Sorek
+            Standar File Excel
           </h3>
           <p className="mt-2 text-xs leading-relaxed text-slate-500">
-            Sheet pertama file Excel wajib memuat kolom-kolom berikut (nama
-            kolom sama seperti template):
+            Satu menu untuk semua file — jenis <b>SOREK</b> atau <b>DPM</b>
+            dikenali otomatis dari kolomnya. Header boleh di baris mana pun;
+            varian <b>BTH</b> dan <b>TARIP</b> otomatis dianggap BLTH dan TARIF.
           </p>
-          <div className="mt-3 flex flex-wrap gap-1.5">
-            {["BLTH", "IDPEL", "TARIF", "DAYA", "JAMNYALA", "PEMKWH"].map((c) => (
+          <p className="mt-3 text-[10px] font-bold uppercase tracking-wide text-slate-400">
+            SOREK
+          </p>
+          <div className="mt-1 flex flex-wrap gap-1.5">
+            {["BLTH/BTH", "IDPEL", "TARIF", "DAYA", "JAMNYALA", "PEMKWH"].map((c) => (
               <span
                 key={c}
                 className="rounded-lg bg-slate-900 px-2 py-1 font-mono text-[10px] font-bold text-white"
+              >
+                {c}
+              </span>
+            ))}
+          </div>
+          <p className="mt-3 text-[10px] font-bold uppercase tracking-wide text-slate-400">
+            DPM
+          </p>
+          <div className="mt-1 flex flex-wrap gap-1.5">
+            {["BLTH", "IDPEL", "NOPEL", "NAMA", "UNITUP", "KDKELOMPOK", "SLALWBP", "SAHLWBP", "DLPD", "DLPD_LM"].map((c) => (
+              <span
+                key={c}
+                className="rounded-lg bg-sky-600 px-2 py-1 font-mono text-[10px] font-bold text-white"
               >
                 {c}
               </span>
@@ -967,14 +1038,9 @@ export default function HomePage() {
         />
         <StatCard
           icon={MapPin}
-          label="ULP Terdata"
-          value={
-            <>
-              <CountUp value={stats.ulpAktif} />
-              <span className="text-slate-400"> / 5</span>
-            </>
-          }
-          hint="unit dengan data terunggah"
+          label="Periode Terdata"
+          value={<CountUp value={stats.periode} />}
+          hint="bulan-tahun dengan data"
           accent="bg-sky-100 text-sky-700"
           delay={0.22}
         />
@@ -1024,7 +1090,7 @@ export default function HomePage() {
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
                   <th className="px-4 py-3">Waktu</th>
-                  <th className="px-4 py-3">ULP</th>
+                  <th className="px-4 py-3">Jenis</th>
                   <th className="px-4 py-3">BLTH</th>
                   <th className="px-4 py-3">Nama File</th>
                   <th className="px-4 py-3 text-right">Jumlah Baris</th>
@@ -1049,13 +1115,12 @@ export default function HomePage() {
                         Belum ada data upload
                       </p>
                       <p className="mt-0.5 text-[11px] text-slate-400">
-                        Mulai dari pilih ULP dan BLTH di Langkah 1, lalu unggah file Sorek.
+                        Mulai dari pilih BLTH di Langkah 1, lalu unggah file Sorek atau DPM.
                       </p>
                     </td>
                   </tr>
                 )}
                 {history.map((h) => {
-                  const ulpLabel = ULP_OPTIONS.find((u) => u.code === h.ulp)?.name;
                   return (
                     <tr
                       key={h.id}
@@ -1065,10 +1130,16 @@ export default function HomePage() {
                         {new Date(h.uploaded_at).toLocaleString("id-ID")}
                       </td>
                       <td className="whitespace-nowrap px-4 py-2.5">
-                        <span className="font-bold text-slate-700">{h.ulp}</span>
-                        {ulpLabel && (
-                          <span className="text-slate-400"> · {ulpLabel}</span>
-                        )}
+                        <span
+                          className={
+                            "rounded-md px-2 py-1 text-[10px] font-extrabold " +
+                            (h.jenis === "DPM"
+                              ? "bg-sky-100 text-sky-700"
+                              : "bg-emerald-100 text-emerald-700")
+                          }
+                        >
+                          {h.jenis}
+                        </span>
                       </td>
                       <td className="whitespace-nowrap px-4 py-2.5 text-slate-600">
                         {blthLabel(h.blth)}
@@ -1091,7 +1162,7 @@ export default function HomePage() {
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 lg:col-span-2">
           <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
             <BarChart3 className="h-4 w-4 text-emerald-600" />
-            Sebaran Baris Data per ULP
+            Sebaran Baris Data per Jenis File
           </h3>
           <p className="mt-1 text-[11px] text-slate-400">
             Agregat dari 100 upload terakhir
@@ -1118,7 +1189,7 @@ export default function HomePage() {
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
                   <XAxis
-                    dataKey="ulp"
+                    dataKey="jenis"
                     interval={0}
                     tick={{ fontSize: 10, fill: "#64748b" }}
                     axisLine={{ stroke: "#cbd5e1" }}
@@ -1139,7 +1210,7 @@ export default function HomePage() {
                       fontSize: 12,
                     }}
                     formatter={(value) => [nf.format(Number(value)), "Baris data"]}
-                    labelFormatter={(label) => `ULP ${label}`}
+                    labelFormatter={(label) => `Jenis ${label}`}
                   />
                   <Bar dataKey="baris" fill="url(#gradBar)" radius={[6, 6, 0, 0]} maxBarSize={34} />
                 </BarChart>
@@ -1371,8 +1442,6 @@ export default function HomePage() {
                           ? "(kosong)"
                           : bukaCol === "blth"
                           ? blthLabel(x.v)
-                          : bukaCol === "ulp"
-                          ? ulpTampil(x.v)
                           : EXP_NUM.has(bukaCol)
                           ? nf.format(Number(x.v))
                           : x.v}
@@ -1411,6 +1480,274 @@ export default function HomePage() {
             </div>
           </>
         )}
+      </section>
+
+      {/* ================= CEKLIS EVALUASI ================= */}
+      <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+            <ListChecks className="h-4 w-4 text-sky-600" />
+            Ceklis Evaluasi — Pecahan &amp; Stan
+          </h3>
+          <span className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
+            15 kolom standar ceklis
+          </span>
+        </div>
+        <p className="text-[11px] leading-relaxed text-slate-400">
+          Menyusun ceklis per IDPEL dari file DPM (stan, DLPD, kelompok,
+          NOPEL) dan Sorek (KWH, jam nyala) periode LALU vs INI yang sudah
+          diunggah.
+        </p>
+
+        <div className="mt-3 flex flex-wrap items-end gap-2">
+          <div>
+            <label className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-400">
+              Periode LALU
+            </label>
+            <select
+              value={cekLalu}
+              onChange={(e) => setCekLalu(e.target.value)}
+              className="rounded-xl border-2 border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 outline-none transition focus:border-slate-500 focus:bg-white"
+            >
+              {months.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-400">
+              Periode INI
+            </label>
+            <select
+              value={cekIni}
+              onChange={(e) => setCekIni(e.target.value)}
+              className="rounded-xl border-2 border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 outline-none transition focus:border-slate-500 focus:bg-white"
+            >
+              {months.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.97 }}
+            onClick={susunCeklis}
+            disabled={cekLoading || cekLalu === cekIni}
+            className="flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-extrabold text-white shadow-lg shadow-slate-900/25 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none"
+          >
+            {cekLoading ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Menyusun…
+              </>
+            ) : (
+              <>
+                <ListChecks className="h-3.5 w-3.5" />
+                Susun Ceklis
+              </>
+            )}
+          </motion.button>
+          {cekLalu === cekIni && (
+            <p className="text-[11px] font-semibold text-amber-600">
+              Periode LALU dan INI tidak boleh sama.
+            </p>
+          )}
+        </div>
+
+        {cekError && (
+          <div className="mt-3 flex gap-2 rounded-xl bg-amber-50 p-3 ring-1 ring-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <p className="text-[11px] leading-relaxed text-amber-800">{cekError}</p>
+          </div>
+        )}
+
+        {cekDone && !cekError && (
+          <>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <span className="rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-extrabold text-white">
+                {nf.format(cekRing.total)} baris
+              </span>
+              <span className="rounded-lg bg-red-100 px-3 py-1.5 text-[11px] font-extrabold text-red-700">
+                Terbalik: {nf.format(cekRing.terbalik)}
+              </span>
+              <span className="rounded-lg bg-amber-100 px-3 py-1.5 text-[11px] font-extrabold text-amber-700">
+                GAMET: {nf.format(cekRing.gamet)}
+              </span>
+              <span className="rounded-lg bg-sky-100 px-3 py-1.5 text-[11px] font-extrabold text-sky-700">
+                PB: {nf.format(cekRing.pb)}
+              </span>
+              {cekSumber && (
+                <span className="text-[11px] font-semibold text-slate-500">
+                  Sumber — DPM LALU {nf.format(cekSumber.laluDpm)} · SOREK LALU{" "}
+                  {nf.format(cekSumber.laluSorek)} · DPM INI {nf.format(cekSumber.iniDpm)} ·
+                  SOREK INI {nf.format(cekSumber.iniSorek)} IDPEL
+                </span>
+              )}
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={cekCari}
+                  onChange={(e) => setCekCari(e.target.value)}
+                  placeholder="Cari IDPEL / NAMA / NOPEL…"
+                  className="w-56 rounded-lg border border-slate-200 py-1.5 pl-8 pr-2 text-xs text-slate-700 outline-none transition focus:border-slate-400"
+                />
+              </div>
+              {(["SEMUA", "TERBALIK", "BENAR"] as const).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setCekStatus(s)}
+                  className={
+                    "rounded-lg px-3 py-1.5 text-[11px] font-bold transition " +
+                    (cekStatus === s
+                      ? "bg-slate-900 text-white"
+                      : "border border-slate-200 text-slate-600 hover:bg-slate-50")
+                  }
+                >
+                  {s === "SEMUA" ? "Semua stan" : s}
+                </button>
+              ))}
+              <span className="text-[11px] font-semibold text-slate-500">
+                Menampilkan {nf.format(Math.min(cekMax, cekTampil.length))} dari{" "}
+                {nf.format(cekTampil.length)} baris
+              </span>
+            </div>
+
+            <div className="mt-2 overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full min-w-[1900px] text-left text-[11px]">
+                <thead>
+                  <tr className="border-b border-red-700 bg-red-600 text-[10px] uppercase tracking-wide text-white">
+                    <th className="sticky left-0 z-10 bg-red-600 px-3 py-2.5">IDPEL</th>
+                    <th className="px-3 py-2.5">NAMA</th>
+                    <th className="px-3 py-2.5">UNITUP</th>
+                    <th className="px-3 py-2.5">KEL</th>
+                    {CEK_COLS.map((c) => (
+                      <th key={c} className="whitespace-nowrap px-3 py-2.5">
+                        {c}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {cekTampil.slice(0, cekMax).map((r, i) => (
+                    <tr
+                      key={`${r.idpel}-${i}`}
+                      className="border-b border-slate-100 transition last:border-0 hover:bg-sky-50/40"
+                    >
+                      <td className="sticky left-0 z-10 whitespace-nowrap bg-white px-3 py-2 font-mono text-slate-700">
+                        {r.idpel}
+                      </td>
+                      <td className="max-w-[160px] truncate whitespace-nowrap px-3 py-2 text-slate-600">
+                        {r.nama || "—"}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2 text-slate-600">
+                        {r.unitup || "—"}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2 text-center font-bold text-slate-700">
+                        {r.kel || "—"}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-700">{fmtN(r.dlpdLm)}</td>
+                      <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-700">{fmtN(r.dlpd)}</td>
+                      <td className="whitespace-nowrap px-3 py-2">
+                        {r.cekStan === "TERBALIK" ? (
+                          <span className="rounded-md bg-red-100 px-2 py-0.5 text-[10px] font-extrabold text-red-700">TERBALIK</span>
+                        ) : r.cekStan === "BENAR" ? (
+                          <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-700">BENAR</span>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-700">{fmtN(r.dayaLalu)}</td>
+                      <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-700">{fmtN(r.kwhLalu)}</td>
+                      <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-700">{fmtN(r.jnLalu)}</td>
+                      <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-700">{fmtN(r.kwhIni)}</td>
+                      <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-700">{fmtN(r.jnReal)}</td>
+                      <td className={
+                        "whitespace-nowrap px-3 py-2 text-right tabular-nums font-bold " +
+                        (r.gap !== null && r.gap < 0 ? "text-red-600" : "text-slate-700")
+                      }>
+                        {fmtN(r.gap)}
+                      </td>
+                      <td className={
+                        "whitespace-nowrap px-3 py-2 text-right tabular-nums " +
+                        (r.prosentase !== null && r.prosentase < 0 ? "font-bold text-red-600" : "text-slate-700")
+                      }>
+                        {fmtPct(r.prosentase)}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2">
+                        {r.cekPecahan === "GAMET" ? (
+                          <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-700">GAMET</span>
+                        ) : r.cekPecahan === "PB" ? (
+                          <span className="rounded-md bg-sky-100 px-2 py-0.5 text-[10px] font-extrabold text-sky-700">PB</span>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2 text-slate-300">—</td>
+                      <td className="whitespace-nowrap px-3 py-2 text-slate-300">—</td>
+                      <td className="whitespace-nowrap px-3 py-2 text-slate-300">—</td>
+                      <td className="whitespace-nowrap px-3 py-2 text-slate-300">—</td>
+                    </tr>
+                  ))}
+                  {cekTampil.length === 0 && (
+                    <tr>
+                      <td colSpan={4 + CEK_COLS.length} className="px-4 py-8 text-center text-xs font-semibold text-slate-400">
+                        Tidak ada baris — pastikan file DPM dan/atau Sorek untuk kedua periode sudah diunggah.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {cekTampil.length > cekMax && (
+              <button
+                type="button"
+                onClick={() => setCekMax((m) => m + 300)}
+                className="mt-3 w-full rounded-xl border border-slate-200 py-2.5 text-xs font-bold text-slate-600 transition hover:bg-slate-50"
+              >
+                Tampilkan 300 baris lagi (sisa {nf.format(cekTampil.length - cekMax)})
+              </button>
+            )}
+          </>
+        )}
+
+        {!cekDone && !cekError && !cekLoading && (
+          <div className="mt-4 flex flex-col items-center justify-center rounded-xl bg-slate-50 py-10 text-center ring-1 ring-slate-200">
+            <ListChecks className="h-9 w-9 text-slate-300" />
+            <p className="mt-3 text-sm font-bold text-slate-500">
+              Ceklis belum disusun
+            </p>
+            <p className="mt-0.5 max-w-md text-[11px] leading-relaxed text-slate-400">
+              Pilih periode LALU dan INI lalu tekan Susun Ceklis. Data diambil
+              dari unggahan DPM/Sorek yang tersimpan untuk kedua periode.
+            </p>
+          </div>
+        )}
+
+        <div className="mt-4 grid gap-2 rounded-xl bg-slate-50 p-3 ring-1 ring-slate-200 sm:grid-cols-2">
+          <p className="text-[11px] leading-relaxed text-slate-600">
+            <b>CEK STAN LALU INI</b> — BENAR bila stan ini ≥ stan lalu;
+            TERBALIK bila stan ini &lt; stan lalu (SLALWBP vs SAHLWBP file DPM).
+          </p>
+          <p className="text-[11px] leading-relaxed text-slate-600">
+            <b>CEK PECAHAN</b> — khusus LBKB J (KDKELOMPOK = J) rekening pecahan
+            (satu NOPEL ≥ 2 meter): TERBALIK → <b>GAMET</b>, BENAR → <b>PB</b>.
+          </p>
+          <p className="text-[11px] leading-relaxed text-slate-600">
+            <b>GAP</b> = KWH INI − KWH LALU · <b>PROSENTASE</b> = GAP ÷ KWH LALU × 100.
+          </p>
+          <p className="text-[11px] leading-relaxed text-slate-600">
+            Kolom GAP EMIN, PD BONGKAR PASANG, STAN PASANG GAMET TIDAK 0, dan
+            PECAHAN VS INI menunggu logika berikutnya dari Anda.
+          </p>
+        </div>
       </section>
 
       {/* animasi & efek css halaman ini */}
