@@ -41,6 +41,12 @@ import * as XLSX from "xlsx";
    - Urutan A-Z / Z-A per kolom: klik judul kolom atau
      tombol A-Z / Z-A di panel filter
    - Judul kolom DIBEKUKAN (freeze) + kolom IDPEL dibekukan
+   - WARNA BARIS logika DLPD: DLPD LM "J Pelanggan Pecahan
+     bila tglrubah < tglbacalalu" = MERAH; DLPD "J Rekening
+     Pecahan" + CEK STAN BENAR wajib CEK PECAHAN PD (selain PD
+     MERAH); + CEK STAN TERBALIK (orange) wajib GAMET (selain
+     GAMET MERAH); DLPD "L Stand Meter Mundur" = KUNING —
+     hitungannya tampil DIATAS sebagai chip yang bisa diklik
    - Lebar kolom PAS dengan isi angka (seperti Excel): judul
      kolom yang panjang di-WRAP TEKS agar tabel ringkas & rapi
    ============================================================ */
@@ -219,7 +225,36 @@ const CEK_LEBAR_TOTAL = CEK_TABLE.reduce((a, c) => a + (c.w ?? 0), 0);
 
 type CekStatusKey =
   | "BENAR" | "TERBALIK" | "PD" | "GAMET" | "GAMET0" | "VSINI" | "SOREK0"
-  | "NAIK500" | "TURUN500";
+  | "NAIK500" | "TURUN500"
+  | "PECAHANLM" | "SELAINPD" | "SELAINGAMET" | "MUNDUR";
+
+/* DLPD mengandung kata kunci (huruf besar/kecil diabaikan) */
+function dlpdPecahanLm(r: CeklisRow): boolean {
+  return String(r.dlpdLm ?? "").toUpperCase().includes("PELANGGAN PECAHAN");
+}
+function dlpdPecahan(r: CeklisRow): boolean {
+  return String(r.dlpd ?? "").toUpperCase().includes("REKENING PECAHAN");
+}
+function dlpdMundur(r: CeklisRow): boolean {
+  return String(r.dlpd ?? "").toUpperCase().includes("STAND METER MUNDUR");
+}
+
+/* WARNA BARIS — logika DLPD:
+   1. DLPD LM "J Pelanggan Pecahan bila tglrubah < tglbacalalu" → MERAH
+   2. DLPD "J Rekening Pecahan" + CEK STAN BENAR → CEK PECAHAN wajib PD;
+      selain PD → MERAH
+   3. DLPD "J Rekening Pecahan" + CEK STAN TERBALIK (ORANGE) → CEK PECAHAN
+      wajib GAMET; selain GAMET → MERAH
+   4. DLPD "L Stand Meter Mundur" → KUNING */
+function warnaBarisDLPD(r: CeklisRow): "" | "merah" | "kuning" {
+  if (dlpdPecahanLm(r)) return "merah";
+  if (dlpdPecahan(r)) {
+    if (r.cekStan === "BENAR" && r.cekPecahan !== "PD") return "merah";
+    if (r.cekStan === "TERBALIK" && r.cekPecahan !== "GAMET") return "merah";
+  }
+  if (dlpdMundur(r)) return "kuning";
+  return "";
+}
 
 function cekCocokStatus(r: CeklisRow, f: CekStatusKey): boolean {
   switch (f) {
@@ -241,6 +276,15 @@ function cekCocokStatus(r: CeklisRow, f: CekStatusKey): boolean {
       return r.gap >= 500;
     case "TURUN500":
       return r.gap <= -500;
+    /* logika DLPD (warna baris) */
+    case "PECAHANLM":
+      return dlpdPecahanLm(r);
+    case "SELAINPD":
+      return dlpdPecahan(r) && r.cekStan === "BENAR" && r.cekPecahan !== "PD";
+    case "SELAINGAMET":
+      return dlpdPecahan(r) && r.cekStan === "TERBALIK" && r.cekPecahan !== "GAMET";
+    case "MUNDUR":
+      return dlpdMundur(r);
   }
 }
 
@@ -470,7 +514,7 @@ function StatusPill({ v }: { v: string }) {
   if (!v) return <span className="text-slate-300">—</span>;
   const warna: Record<string, string> = {
     BENAR: "bg-emerald-100 text-emerald-700",
-    TERBALIK: "bg-red-100 text-red-700",
+    TERBALIK: "bg-orange-100 text-orange-700",
     PD: "bg-sky-100 text-sky-700",
     GAMET: "bg-amber-100 text-amber-700",
     SALAH: "bg-red-100 text-red-700",
@@ -1044,6 +1088,21 @@ export default function HomePage() {
     [cekRows]
   );
 
+  /* hitungan logika DLPD — tampil DIATAS (chip) + warna baris */
+  const cekDlpd = useMemo(
+    () => ({
+      pecahanLm: cekRows.filter((r) => dlpdPecahanLm(r)).length,
+      selainPd: cekRows.filter(
+        (r) => dlpdPecahan(r) && r.cekStan === "BENAR" && r.cekPecahan !== "PD"
+      ).length,
+      selainGamet: cekRows.filter(
+        (r) => dlpdPecahan(r) && r.cekStan === "TERBALIK" && r.cekPecahan !== "GAMET"
+      ).length,
+      mundur: cekRows.filter((r) => dlpdMundur(r)).length,
+    }),
+    [cekRows]
+  );
+
   const cekListPanel = useMemo(() => {
     if (!cekBukaCol) return [];
     const arr = cekUnik[cekBukaCol] ?? [];
@@ -1207,6 +1266,10 @@ export default function HomePage() {
     { key: "VSINI", label: "PECAHAN VS INI", n: cekRing.vsIniSalah, kelas: "bg-red-100 text-red-700 hover:bg-red-200" },
     { key: "NAIK500", label: "NAIK 500 KWH", n: cekEkstra.naik500, kelas: "bg-teal-100 text-teal-700 hover:bg-teal-200" },
     { key: "TURUN500", label: "TURUN 500 KWH", n: cekEkstra.turun500, kelas: "bg-indigo-100 text-indigo-700 hover:bg-indigo-200" },
+    { key: "PECAHANLM", label: "PELANGGAN PECAHAN LM", n: cekDlpd.pecahanLm, kelas: "bg-red-100 text-red-700 hover:bg-red-200" },
+    { key: "SELAINPD", label: "PECAHAN ≠ PD", n: cekDlpd.selainPd, kelas: "bg-red-100 text-red-700 hover:bg-red-200" },
+    { key: "SELAINGAMET", label: "PECAHAN ≠ GAMET", n: cekDlpd.selainGamet, kelas: "bg-red-100 text-red-700 hover:bg-red-200" },
+    { key: "MUNDUR", label: "STAND MUNDUR", n: cekDlpd.mundur, kelas: "bg-amber-100 text-amber-700 hover:bg-amber-200" },
     { key: "SOREK0", label: "TANPA SOREK", n: cekRing.tanpaSorek, kelas: "bg-slate-100 text-slate-600 hover:bg-slate-200" },
   ];
 
@@ -1754,10 +1817,20 @@ export default function HomePage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {cekTampil.slice(0, cekMax).map((r, i) => (
+                  {cekTampil.slice(0, cekMax).map((r, i) => {
+                    /* warna baris: logika DLPD (merah / kuning) */
+                    const warna = warnaBarisDLPD(r);
+                    return (
                     <tr
                       key={`${r.idpel}-${i}`}
-                      className="group transition hover:bg-red-50/40"
+                      className={
+                        "group transition " +
+                        (warna === "merah"
+                          ? "bg-red-100"
+                          : warna === "kuning"
+                          ? "bg-amber-100"
+                          : "hover:bg-red-50/40")
+                      }
                     >
                       {CEK_TABLE.map((c, ci) => (
                         <td
@@ -1765,7 +1838,12 @@ export default function HomePage() {
                           className={
                             "whitespace-nowrap border-b border-slate-100 px-3 py-2 " +
                             (ci === 0
-                              ? "sticky left-0 z-10 bg-white shadow-[2px_0_0_0_#e2e8f0] group-hover:bg-red-50/60"
+                              ? "sticky left-0 z-10 shadow-[2px_0_0_0_#e2e8f0] " +
+                                (warna === "merah"
+                                  ? "bg-red-100"
+                                  : warna === "kuning"
+                                  ? "bg-amber-100"
+                                  : "bg-white group-hover:bg-red-50/60")
                               : "") +
                             (c.t === "txt" ? " text-left" : " text-right")
                           }
@@ -1784,7 +1862,8 @@ export default function HomePage() {
                         </td>
                       ))}
                     </tr>
-                  ))}
+                    );
+                  })}
                   {cekTampil.length === 0 && (
                     <tr>
                       <td
