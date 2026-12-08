@@ -1455,9 +1455,9 @@ export default function HomePage() {
           </div>
         </div>
         <p className="text-[11px] leading-relaxed text-slate-400">
-          Gabungan seluruh baris dari 30 upload terakhir. Klik ikon filter pada
-          judul kolom untuk memilih nilai seperti AutoFilter Excel — hasil
-          langsung tersaring dan bisa diekspor ke CSV.
+          Gabungan seluruh baris dari upload terbaru (hingga 30 ribu baris).
+          Klik ikon filter pada judul kolom untuk memilih nilai seperti
+          AutoFilter Excel — hasil langsung tersaring dan bisa diekspor ke CSV.
         </p>
 
         {rowsError && (
