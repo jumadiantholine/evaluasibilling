@@ -36,6 +36,7 @@ import {
   XCircle,
   Zap,
 } from "lucide-react";
+import * as XLSX from "xlsx";
 
 /* ============================================================
    CEK DPM - Evaluasi Billing : Pusat Upload Sorek (UP3)
@@ -118,6 +119,9 @@ type HistoryRow = {
   filename: string | null;
   row_count: number | null;
   uploaded_at: string;
+  upload_group: string | null;
+  chunk_index: number | null;
+  total_chunks: number | null;
 };
 
 type Phase = "idle" | "uploading" | "done" | "error";
@@ -207,34 +211,118 @@ const CEK_COLS = [
   "PD BONGKAR PASANG", "STAN PASANG GAMET TIDAK 0", "PECAHAN VS INI",
 ];
 
-/* ---------- upload dengan progress sungguhan (XHR) ---------- */
+/* ---------- upload anti-gagal: baca Excel di browser, kirim per bagian ---------- */
 
-function xhrUpload(
-  fd: FormData,
+const ALIAS: Record<string, string> = { BTH: "BLTH", TARIP: "TARIF" };
+
+function norm(v: unknown): string {
+  return String(v ?? "").trim().toUpperCase();
+}
+
+function numC(v: unknown): number {
+  const n = Number(String(v ?? "").replace(/[^\d.-]/g, ""));
+  return Number.isFinite(n) ? n : 0;
+}
+
+/** 202611 -> 202610 (bulan sebelumnya) */
+function prevBlth(blth: string): string {
+  let y = Number(blth.slice(0, 4));
+  let m = Number(blth.slice(4, 6));
+  m -= 1;
+  if (m === 0) {
+    m = 12;
+    y -= 1;
+  }
+  return `${y}${String(m).padStart(2, "0")}`;
+}
+
+function deteksiJenis(headers: string[]): string {
+  const H = new Set(headers.map(norm));
+  if (H.has("JAMNYALA") && H.has("PEMKWH")) return "SOREK";
+  if (H.has("NAMA") && (H.has("NOPEL") || H.has("UNITUP"))) return "DPM";
+  if (H.has("FKMKWH") || H.has("SLALWBP") || H.has("DLPD")) return "DPM";
+  if (H.has("PEMKWH")) return "SOREK";
+  return "";
+}
+
+type ParsedExcel = {
+  sheet: string;
+  headers: string[];
+  rows: Record<string, unknown>[];
+};
+
+/** baca file Excel di browser: cari sheet + baris header berkolom IDPEL */
+async function parseExcelClient(file: File): Promise<ParsedExcel> {
+  const buf = await file.arrayBuffer();
+  const wb = XLSX.read(buf, { type: "array" });
+  for (const name of wb.SheetNames) {
+    const ws = wb.Sheets[name];
+    if (!ws) continue;
+    const aoa = XLSX.utils.sheet_to_json<unknown[]>(ws, {
+      header: 1,
+      defval: "",
+      raw: true,
+    });
+    let headerIdx = -1;
+    for (let i = 0; i < Math.min(aoa.length, 20); i++) {
+      const cells = (aoa[i] ?? []).map(norm);
+      if (cells.includes("IDPEL")) {
+        headerIdx = i;
+        break;
+      }
+    }
+    if (headerIdx < 0) continue;
+    const raw = (aoa[headerIdx] ?? []).map(norm).map((h) => ALIAS[h] ?? h);
+    const rows: Record<string, unknown>[] = [];
+    for (let i = headerIdx + 1; i < aoa.length; i++) {
+      const line = aoa[i] ?? [];
+      if (!line.some((c) => String(c ?? "").trim() !== "")) continue;
+      const o: Record<string, unknown> = {};
+      raw.forEach((h, j) => {
+        if (h) o[h] = line[j];
+      });
+      rows.push(o);
+    }
+    if (rows.length === 0) continue;
+    return { sheet: name, headers: raw.filter(Boolean), rows };
+  }
+  throw new Error(
+    "Kolom IDPEL tidak ditemukan pada 20 baris pertama sheet mana pun. Pastikan file memuat kolom IDPEL (standar Sorek/DPM)."
+  );
+}
+
+/** gzip di browser (jika didukung) — hemat kuota & meloloskan batas ukuran */
+async function gzipU8(data: Uint8Array): Promise<Uint8Array | null> {
+  if (typeof CompressionStream === "undefined") return null;
+  try {
+    const stream = new Blob([data])
+      .stream()
+      .pipeThrough(new CompressionStream("gzip"));
+    const buf = await new Response(stream).arrayBuffer();
+    return new Uint8Array(buf);
+  } catch {
+    return null;
+  }
+}
+
+/** kirim satu bagian (XHR agar ada progress naik) */
+function xhrSend(
+  body: Uint8Array,
+  headers: Record<string, string>,
   onProgress: (pct: number) => void
-): Promise<{ httpOk: boolean; json: UploadResult }> {
+): Promise<{ status: number; text: string }> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/upload-center");
+    for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable && e.total > 0) {
-        onProgress(Math.min(99, Math.round((e.loaded / e.total) * 100)));
+        onProgress(Math.min(100, Math.round((e.loaded / e.total) * 100)));
       }
     };
-    xhr.onload = () => {
-      let json: UploadResult = {
-        ok: false,
-        error: "Respon server tidak dapat dibaca. Coba lagi.",
-      };
-      try {
-        json = JSON.parse(xhr.responseText) as UploadResult;
-      } catch {
-        /* pakai default */
-      }
-      resolve({ httpOk: xhr.status >= 200 && xhr.status < 300, json });
-    };
+    xhr.onload = () => resolve({ status: xhr.status, text: xhr.responseText });
     xhr.onerror = () => reject(new Error("network"));
-    xhr.send(fd);
+    xhr.send(body);
   });
 }
 
@@ -303,6 +391,7 @@ export default function HomePage() {
   const [file, setFile] = useState<File | null>(null);
   const [phase, setPhase] = useState<Phase>("idle");
   const [pct, setPct] = useState(0);
+  const [upLabel, setUpLabel] = useState("");
   const [result, setResult] = useState<UploadResult | null>(null);
   const [durasi, setDurasi] = useState(0);
   const [dragging, setDragging] = useState(false);
@@ -416,35 +505,142 @@ export default function HomePage() {
     setPhase("uploading");
     setPct(0);
     setResult(null);
+    setUpLabel("Membaca file Excel…");
     const t0 = performance.now();
     try {
-      const fd = new FormData();
-      fd.append("blth", blth);
-      fd.append("file", file);
-      const { httpOk, json } = await xhrUpload(fd, setPct);
-      setPct(100);
-      if (httpOk && json.ok) {
-        const ms = performance.now() - t0;
-        setDurasi(ms);
-        setPhase("done");
-        setResult(json);
-        toast.success(`${nf.format(json.rowCount ?? 0)} baris data tersimpan`, {
-          description: `File ${json.jenis ?? "-"} · BLTH ${blth} · ${(ms / 1000).toFixed(1)} detik`,
-        });
-        refreshHistory();
-        refreshRows();
-      } else {
-        setPhase("error");
-        setResult(json);
-        toast.error("Upload gagal", { description: json.error ?? "Coba lagi." });
+      const parsed = await parseExcelClient(file);
+      const total = parsed.rows.length;
+      const jenis = deteksiJenis(parsed.headers);
+      if (!jenis) {
+        throw new Error(
+          "Jenis file tidak dikenali. Sorek memuat kolom BLTH/BTH, IDPEL, TARIF, DAYA, JAMNYALA, PEMKWH. DPM memuat kolom BLTH, IDPEL, NOPEL, NAMA, UNITUP, dst."
+        );
       }
-    } catch {
-      setPhase("error");
+
+      /* validasi menyeluruh di sisi browser (datanya lengkap di sini) */
+      const issues: string[] = [
+        `Jenis terdeteksi: ${jenis} (sheet "${parsed.sheet}").`,
+      ];
+      const allowed = new Set<string>([blth, prevBlth(blth)]);
+      const nyelisih = parsed.rows.filter(
+        (r) => !allowed.has(String(r["BLTH"] ?? "").trim())
+      ).length;
+      if (nyelisih > 0) {
+        issues.push(
+          `${nyelisih} baris berisi BLTH berbeda dari pilihan Anda (${blth}). Pastikan ini disengaja.`
+        );
+      }
+
+      const kosong = parsed.rows.filter(
+        (r) => String(r["IDPEL"] ?? "").trim() === ""
+      ).length;
+      if (kosong > 0) issues.push(`${kosong} baris tidak berisi IDPEL.`);
+
+      const seen = new Set<string>();
+      let dup = 0;
+      for (const r of parsed.rows) {
+        const v = String(r["IDPEL"] ?? "").trim();
+        if (v && seen.has(v)) dup += 1;
+        else if (v) seen.add(v);
+      }
+      if (dup > 0) issues.push(`${dup} baris IDPEL duplikat terdeteksi.`);
+
+      if (jenis === "DPM") {
+        const terbalik = parsed.rows.filter((r) => {
+          const a = numC(r["SLALWBP"]);
+          const b = numC(r["SAHLWBP"]);
+          return a > 0 && b > 0 && b < a;
+        }).length;
+        if (terbalik > 0) {
+          issues.push(
+            `${terbalik} baris stan LALU-INI terbalik (stan ini < stan lalu).`
+          );
+        }
+      }
+
+      /* potong bagian lalu kirim terkompresi */
+      const CHUNK = typeof CompressionStream !== "undefined" ? 25000 : 6000;
+      const nBagian = Math.max(1, Math.ceil(total / CHUNK));
+      const uploadGroup =
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `up${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+
+      let terkirim = 0;
+      for (let i = 0; i < nBagian; i++) {
+        const bagian = parsed.rows.slice(i * CHUNK, (i + 1) * CHUNK);
+        const payload = {
+          blth,
+          filename: file.name,
+          sheet: parsed.sheet,
+          headers: parsed.headers,
+          rows: bagian,
+          chunkIndex: i,
+          totalChunks: nBagian,
+          uploadGroup,
+        };
+        const bytes = new TextEncoder().encode(JSON.stringify(payload));
+        const gz = await gzipU8(bytes);
+        setUpLabel(
+          `Mengunggah bagian ${i + 1} dari ${nBagian} · ${nf.format(
+            bagian.length
+          )} baris`
+        );
+        const { status, text } = await xhrSend(
+          gz ?? bytes,
+          {
+            "Content-Type": "application/octet-stream",
+            "x-upl-chunk": "1",
+            "x-upl-gz": gz ? "1" : "0",
+          },
+          (p) =>
+            setPct(Math.min(99, Math.round(((i + p / 100) / nBagian) * 100)))
+        );
+        let json: UploadResult = { ok: false };
+        try {
+          json = JSON.parse(text) as UploadResult;
+        } catch {
+          /* pakai default */
+        }
+        if (status >= 200 && status < 300 && json.ok) {
+          terkirim += json.rowCount ?? bagian.length;
+        } else {
+          throw new Error(
+            json.error ??
+              `Bagian ${i + 1}/${nBagian} gagal dikirim (HTTP ${status}). Coba lagi.`
+          );
+        }
+      }
+
+      const ms = performance.now() - t0;
+      setPct(100);
+      setDurasi(ms);
+      setPhase("done");
       setResult({
-        ok: false,
-        error: "Gagal menghubungi server. Periksa koneksi internet lalu coba lagi.",
+        ok: true,
+        rowCount: terkirim,
+        issues,
+        preview: parsed.rows.slice(0, 10),
+        jenis,
+        blth,
       });
-      toast.error("Upload gagal", { description: "Koneksi ke server terputus." });
+      toast.success(`${nf.format(terkirim)} baris data tersimpan`, {
+        description: `File ${jenis} · ${nBagian} bagian · BLTH ${blth} · ${(
+          ms / 1000
+        ).toFixed(1)} detik`,
+      });
+      refreshHistory();
+      refreshRows();
+    } catch (e) {
+      setPhase("error");
+      const msg =
+        e instanceof Error && e.message === "network"
+          ? "Gagal menghubungi server. Periksa koneksi internet lalu coba lagi."
+          : e instanceof Error
+          ? e.message
+          : "Upload gagal.";
+      setResult({ ok: false, error: msg });
+      toast.error("Upload gagal", { description: msg.slice(0, 140) });
     }
   }
 
@@ -569,7 +765,13 @@ export default function HomePage() {
 
   /* ---------- statistik & grafik dari riwayat ---------- */
   const stats = useMemo(() => {
-    const totalUpload = history.length;
+    const groups = new Set<string>();
+    let tunggal = 0;
+    for (const h of history) {
+      if (h.upload_group) groups.add(h.upload_group);
+      else tunggal += 1;
+    }
+    const totalUpload = groups.size + tunggal;
     const totalBaris = history.reduce((s, h) => s + (h.row_count ?? 0), 0);
     const periode = new Set(history.map((h) => h.blth)).size;
     const blthIni = history.filter((h) => h.blth === (months[0]?.value ?? "")).length;
@@ -827,7 +1029,7 @@ export default function HomePage() {
               Tarik file Excel ke sini — Sorek atau DPM
             </p>
             <p className="mt-0.5 text-[11px] text-slate-400">
-              satu menu untuk semua: jenis file dikenali otomatis (.xlsx / .xls)
+              satu menu untuk semua · disarankan 1 sheet data per file (.xlsx / .xls)
             </p>
           </label>
 
@@ -861,9 +1063,7 @@ export default function HomePage() {
           {phase === "uploading" && (
             <div className="mt-4">
               <div className="flex items-center justify-between text-xs font-bold">
-                <span className="text-slate-600">
-                  {pct < 100 ? "Mengunggah file…" : "Memeriksa format & menyimpan…"}
-                </span>
+                <span className="text-slate-600">{upLabel || "Mengunggah file…"}</span>
                 <span className="text-emerald-700">{pct < 100 ? `${pct}%` : "sebentar…"}</span>
               </div>
               <div className="p-track mt-2">
@@ -1014,7 +1214,7 @@ export default function HomePage() {
             </li>
             <li className="flex gap-2">
               <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-emerald-500" />
-              Maksimal 50.000 baris data per file.
+              File besar ratusan ribu baris aman — otomatis dipotong bagian dan dikompres saat unggah.
             </li>
           </ul>
         </div>
@@ -1146,8 +1346,13 @@ export default function HomePage() {
                       <td className="whitespace-nowrap px-4 py-2.5 text-slate-600">
                         {blthLabel(h.blth)}
                       </td>
-                      <td className="max-w-[220px] truncate px-4 py-2.5 text-slate-500">
-                        {h.filename ?? "-"}
+                      <td className="max-w-[220px] px-4 py-2.5 text-slate-500">
+                        <span className="block truncate">{h.filename ?? "-"}</span>
+                        {h.chunk_index != null && h.total_chunks != null && (
+                          <span className="mt-0.5 inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold text-slate-500">
+                            bagian {h.chunk_index + 1}/{h.total_chunks}
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-2.5 text-right font-extrabold text-slate-700">
                         {h.row_count != null ? nf.format(h.row_count) : "-"}

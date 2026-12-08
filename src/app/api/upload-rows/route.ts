@@ -5,12 +5,17 @@ export const dynamic = "force-dynamic";
 
 /* ============================================================
    API UPLOAD ROWS - Data Explorer (filter gaya Excel)
-   GET : gabungan baris data dari 30 upload terakhir,
-         kolom dinormalisasi: ulp, blth, idpel, tarif, daya,
+   GET : gabungan baris data dari upload terbaru,
+         kolom dinormalisasi: jenis, blth, idpel, tarif, daya,
          jamnyala, pemkwh, filename
+
+   Dua tahap agar ringan:
+   1) ambil metadata (tanpa kolom data) sampai ~MAX_ROWS baris
+   2) ambil kolom data HANYA untuk upload yang diperlukan
+   (upload ber-chunk: file besar tersimpan per 25 ribu baris)
    ============================================================ */
 
-const MAX_UPLOADS = 30;
+const MAX_UPLOADS = 90;
 const MAX_ROWS = 30000;
 
 function toNum(v: unknown): number {
@@ -31,19 +36,30 @@ export async function GET(_req: NextRequest) {
       );
     }
     const supabase = createClient(url, key);
-    const { data, error } = await supabase
+
+    /* tahap 1: metadata saja — tidak memuat JSON besar */
+    const { data: meta, error: errMeta } = await supabase
       .from("dpm_uploads")
-      .select("id, ulp, blth, jenis, filename, uploaded_at, data")
+      .select("id, row_count")
       .order("id", { ascending: false })
       .limit(MAX_UPLOADS);
-
-    if (error) {
+    if (errMeta) {
       return NextResponse.json(
-        { ok: false, rows: [], error: String(error.message) },
+        { ok: false, rows: [], error: String(errMeta.message) },
         { status: 500 }
       );
     }
 
+    const perlukah: number[] = [];
+    let akumulasi = 0;
+    for (const u of meta ?? []) {
+      if (akumulasi >= MAX_ROWS) break;
+      perlukah.push(u.id);
+      akumulasi += u.row_count ?? 0;
+    }
+    const dibatasi = akumulasi > MAX_ROWS;
+
+    /* tahap 2: data hanya untuk upload terpakai */
     const rows: Array<{
       _id: number;
       jenis: string;
@@ -56,29 +72,35 @@ export async function GET(_req: NextRequest) {
       filename: string | null;
     }> = [];
 
-    let dibatasi = false;
-    for (const u of data ?? []) {
-      const arr = Array.isArray(u.data) ? (u.data as Record<string, unknown>[]) : [];
-      for (const r of arr) {
-        if (rows.length >= MAX_ROWS) {
-          dibatasi = true;
-          break;
-        }
-        rows.push({
-          _id: u.id,
-          jenis: String(u.jenis ?? ""),
-          blth: String(u.blth ?? ""),
-          idpel: String(r["IDPEL"] ?? "").trim(),
-          tarif: String(r["TARIF"] ?? r["TARIP"] ?? "").trim(),
-          daya: toNum(r["DAYA"]),
-          jamnyala: toNum(r["JAMNYALA"]),
-          pemkwh: toNum(r["PEMKWH"]),
-          filename: u.filename ?? null,
-        });
+    if (perlukah.length > 0) {
+      const { data: full, error: errFull } = await supabase
+        .from("dpm_uploads")
+        .select("id, blth, jenis, filename, data")
+        .in("id", perlukah);
+      if (errFull) {
+        return NextResponse.json(
+          { ok: false, rows: [], error: String(errFull.message) },
+          { status: 500 }
+        );
       }
-      if (rows.length >= MAX_ROWS) {
-        dibatasi = true;
-        break;
+      const urut = (full ?? []).slice().sort((a, b) => b.id - a.id);
+      for (const u of urut) {
+        const arr = Array.isArray(u.data) ? (u.data as Record<string, unknown>[]) : [];
+        for (const r of arr) {
+          if (rows.length >= MAX_ROWS) break;
+          rows.push({
+            _id: u.id,
+            jenis: String(u.jenis ?? ""),
+            blth: String(u.blth ?? ""),
+            idpel: String(r["IDPEL"] ?? "").trim(),
+            tarif: String(r["TARIF"] ?? r["TARIP"] ?? "").trim(),
+            daya: toNum(r["DAYA"]),
+            jamnyala: toNum(r["JAMNYALA"]),
+            pemkwh: toNum(r["PEMKWH"]),
+            filename: u.filename ?? null,
+          });
+        }
+        if (rows.length >= MAX_ROWS) break;
       }
     }
 

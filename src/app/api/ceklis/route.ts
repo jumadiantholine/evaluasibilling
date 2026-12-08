@@ -20,7 +20,7 @@ export const dynamic = "force-dynamic";
      PECAHAN VS INI : menunggu logika berikutnya (dikosongkan).
    ============================================================ */
 
-const MAX_UPLOADS = 30;
+const MAX_UPLOADS = 90;
 const MAX_ROWS = 6000;
 
 function num(v: unknown): number {
@@ -84,6 +84,7 @@ export async function GET(req: NextRequest) {
     const { data, error } = await supabase
       .from("dpm_uploads")
       .select("id, ulp, blth, jenis, filename, data")
+      .in("blth", [lalu, ini])
       .order("id", { ascending: true })
       .limit(MAX_UPLOADS);
     if (error) {

@@ -1,13 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import * as XLSX from "xlsx";
+import zlib from "node:zlib";
 import { createClient } from "@supabase/supabase-js";
 
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
 /* ============================================================
    API UPLOAD CENTER - CEK DPM Evaluasi Billing (level UP3)
    POST : unggah Excel SOREK atau DPM - jenis dikenali otomatis
-          (header boleh di baris mana pun; BTH->BLTH, TARIP->TARIF)
+         (header boleh di baris mana pun; BTH->BLTH, TARIP->TARIF)
+         Dua mode:
+         1) multipart form-data (file kecil, kompatibilitas lama)
+         2) mode "chunk" JSON (bisa ter-gzip): file besar dibaca
+            browser lalu dikirim per-bagian ±25.000 baris —
+            meloloskan batas body 4,5 MB Vercel + hemat kuota.
+            Retry aman: upsert onConflict (upload_group, chunk_index).
    GET  : riwayat upload terbaru (100 data)
    ============================================================ */
 
@@ -38,6 +46,16 @@ function prevBlth(blth: string): string {
   return `${y}${String(m).padStart(2, "0")}`;
 }
 
+/** kenali jenis file dari daftar header (SOREK / DPM / "") */
+function deteksiJenis(headers: string[]): string {
+  const H = new Set(headers.map(norm));
+  if (H.has("JAMNYALA") && H.has("PEMKWH")) return "SOREK";
+  if (H.has("NAMA") && (H.has("NOPEL") || H.has("UNITUP"))) return "DPM";
+  if (H.has("FKMKWH") || H.has("SLALWBP") || H.has("DLPD")) return "DPM";
+  if (H.has("PEMKWH")) return "SOREK";
+  return "";
+}
+
 function getSupabase() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key =
@@ -51,13 +69,183 @@ function getSupabase() {
   return createClient(url, key);
 }
 
+/* ---------- mode chunk: bentuk kiriman browser ---------- */
+
+type ChunkBody = {
+  blth: string;
+  filename: string;
+  sheet: string;
+  headers: string[];
+  rows: Record<string, unknown>[];
+  chunkIndex: number;
+  totalChunks: number;
+  uploadGroup: string;
+};
+
+const MAX_PER_CHUNK = 30000;
+
+async function handleChunk(req: NextRequest) {
+  /* body mentah: bisa ter-gzip (header x-upl-gz) */
+  let raw = Buffer.from(await req.arrayBuffer());
+  if (req.headers.get("x-upl-gz") === "1") {
+    try {
+      raw = zlib.gunzipSync(raw);
+    } catch {
+      return NextResponse.json(
+        { ok: false, error: "Data terkirim tidak dapat dibuka (gzip rusak). Kirim ulang." },
+        { status: 400 }
+      );
+    }
+  }
+  let body: ChunkBody;
+  try {
+    body = JSON.parse(raw.toString("utf8")) as ChunkBody;
+  } catch {
+    return NextResponse.json(
+      { ok: false, error: "Data bagian tidak dapat dibaca. Kirim ulang." },
+      { status: 400 }
+    );
+  }
+
+  const blth = String(body.blth ?? "");
+  const filename = String(body.filename ?? "").trim();
+  const headers = Array.isArray(body.headers) ? body.headers.map(String) : [];
+  const rows = Array.isArray(body.rows) ? body.rows : [];
+  const chunkIndex = Number(body.chunkIndex ?? -1);
+  const totalChunks = Number(body.totalChunks ?? 0);
+  const uploadGroup = String(body.uploadGroup ?? "");
+
+  if (!/^\d{6}$/.test(blth)) {
+    return NextResponse.json(
+      { ok: false, error: "BLTH tidak valid (format YYYYMM, contoh 202611)." },
+      { status: 400 }
+    );
+  }
+  if (!filename) {
+    return NextResponse.json({ ok: false, error: "Nama file kosong." }, { status: 400 });
+  }
+  if (rows.length === 0) {
+    return NextResponse.json(
+      { ok: false, error: "Bagian ini tidak memuat baris data." },
+      { status: 400 }
+    );
+  }
+  if (!/^[A-Za-z0-9_-]{6,64}$/.test(uploadGroup)) {
+    return NextResponse.json(
+      { ok: false, error: "Identitas unggahan tidak valid." },
+      { status: 400 }
+    );
+  }
+  if (chunkIndex < 0 || totalChunks < 1 || chunkIndex >= totalChunks) {
+    return NextResponse.json(
+      { ok: false, error: "Nomor bagian tidak valid." },
+      { status: 400 }
+    );
+  }
+
+  const jenis = deteksiJenis(headers);
+  if (!jenis) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error:
+          "Jenis file tidak dikenali. Sorek memuat kolom BLTH/BTH, IDPEL, TARIF, DAYA, JAMNYALA, PEMKWH. DPM memuat kolom BLTH, IDPEL, NOPEL, NAMA, UNITUP, dst.",
+      },
+      { status: 400 }
+    );
+  }
+
+  const disimpan = rows.slice(0, MAX_PER_CHUNK);
+  const issues: string[] = [];
+  if (rows.length > MAX_PER_CHUNK) {
+    issues.push(
+      `Bagian berisi ${rows.length} baris; hanya ${MAX_PER_CHUNK} baris pertama disimpan.`
+    );
+  }
+
+  const supabase = getSupabase();
+
+  /* bagian pertama: buang upaya lama file yang sama (unggah ulang = ganti) */
+  if (chunkIndex === 0) {
+    await supabase
+      .from("dpm_uploads")
+      .delete()
+      .eq("blth", blth)
+      .eq("jenis", jenis)
+      .eq("filename", filename)
+      .or(`upload_group.is.null,upload_group.neq.${uploadGroup}`);
+  }
+
+  /* upsert: kalau bagian ini dikirim ulang (retry), tidak menjadi duplikat */
+  const { error: dbError } = await supabase
+    .from("dpm_uploads")
+    .upsert(
+      {
+        ulp: "UP3",
+        blth,
+        jenis,
+        filename,
+        row_count: disimpan.length,
+        data: disimpan,
+        upload_group: uploadGroup,
+        chunk_index: chunkIndex,
+        total_chunks: totalChunks,
+      },
+      { onConflict: "upload_group,chunk_index" }
+    );
+
+  if (dbError) {
+    const msg = String(dbError.message ?? "");
+    if (/relation|does not exist|schema/i.test(msg)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "Tabel 'dpm_uploads' belum ada di Supabase. Jalankan dulu SQL pembuat tabel, lalu upload ulang.",
+        },
+        { status: 500 }
+      );
+    }
+    if (/JWT|api key|Invalid/i.test(msg)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "Koneksi Supabase ditolak (API key). Pastikan SUPABASE_SERVICE_ROLE_KEY sudah diisi di Environment Variables Vercel.",
+        },
+        { status: 500 }
+      );
+    }
+    return NextResponse.json(
+      { ok: false, error: "Gagal menyimpan ke database: " + msg },
+      { status: 500 }
+    );
+  }
+
+  return NextResponse.json({
+    ok: true,
+    rowCount: disimpan.length,
+    chunkIndex,
+    totalChunks,
+    issues,
+    jenis,
+    blth,
+  });
+}
+
 export async function POST(req: NextRequest) {
   try {
+    const ct = req.headers.get("content-type") ?? "";
+    if (!ct.includes("multipart/form-data")) {
+      /* ---------- mode chunk (file besar, dari browser) ---------- */
+      return await handleChunk(req);
+    }
+
+    /* ---------- mode multipart (file kecil, kompatibilitas) ---------- */
     const form = await req.formData();
     const blth = String(form.get("blth") ?? "");
     const file = form.get("file");
 
-    /* --- validasi input dasar (tanpa ULP: upload level UP3) --- */
     if (!/^\d{6}$/.test(blth)) {
       return NextResponse.json(
         { ok: false, error: "BLTH tidak valid (format YYYYMM, contoh 202611)." },
@@ -141,14 +329,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    /* --- kenali jenis file secara otomatis --- */
-    const H = new Set(headers);
-    let jenis = "";
-    if (H.has("JAMNYALA") && H.has("PEMKWH")) jenis = "SOREK";
-    else if (H.has("NAMA") && (H.has("NOPEL") || H.has("UNITUP"))) jenis = "DPM";
-    else if (H.has("FKMKWH") || H.has("SLALWBP") || H.has("DLPD")) jenis = "DPM";
-    else if (H.has("PEMKWH")) jenis = "SOREK";
-
+    const jenis = deteksiJenis(headers);
     if (!jenis) {
       return NextResponse.json(
         {
@@ -280,7 +461,9 @@ export async function GET() {
     const supabase = getSupabase();
     const { data, error } = await supabase
       .from("dpm_uploads")
-      .select("id, ulp, blth, jenis, filename, row_count, uploaded_at")
+      .select(
+        "id, ulp, blth, jenis, filename, row_count, uploaded_at, upload_group, chunk_index, total_chunks"
+      )
       .order("id", { ascending: false })
       .limit(100);
     if (error) {
