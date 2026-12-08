@@ -650,9 +650,10 @@ export default function HomePage() {
               </span>
             </h1>
             <p className="mt-4 max-w-xl text-sm leading-relaxed text-slate-300 sm:text-base">
-              Pilih ULP dan periode BLTH, lalu unggah file Sorek sesuai template
-              standar. Sistem memeriksa format, memberi peringatan data, dan
-              menyimpannya ke database — semua dalam satu alur.
+              Pilih periode BLTH, lalu unggah file Sorek atau DPM — jenis
+              file dikenali otomatis. Sistem memeriksa format, memberi
+              peringatan data, dan menyimpannya ke database — semua dalam
+              satu alur.
             </p>
           </motion.div>
 
@@ -963,7 +964,8 @@ export default function HomePage() {
           <p className="mt-2 text-xs leading-relaxed text-slate-500">
             Satu menu untuk semua file — jenis <b>SOREK</b> atau <b>DPM</b>
             dikenali otomatis dari kolomnya. Header boleh di baris mana pun;
-            varian <b>BTH</b> dan <b>TARIP</b> otomatis dianggap BLTH dan TARIF.
+            varian <b>BTH</b> otomatis dianggap BLTH, dan nama kolom tarif lama
+            otomatis dianggap TARIF.
           </p>
           <p className="mt-3 text-[10px] font-bold uppercase tracking-wide text-slate-400">
             SOREK
