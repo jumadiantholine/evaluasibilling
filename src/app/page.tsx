@@ -41,6 +41,8 @@ import * as XLSX from "xlsx";
    - Urutan A-Z / Z-A per kolom: klik judul kolom atau
      tombol A-Z / Z-A di panel filter
    - Judul kolom DIBEKUKAN (freeze) + kolom IDPEL dibekukan
+   - Lebar kolom PAS dengan isi angka (seperti Excel): judul
+     kolom yang panjang di-WRAP TEKS agar tabel ringkas & rapi
    ============================================================ */
 
 const BULAN = [
@@ -170,43 +172,48 @@ type CekColDef = {
   t: "num" | "pct" | "status" | "txt";
   /** f: kolom punya tombol filter — "vals" (pilih beberapa nilai) atau "range" (min–max) */
   f?: "vals" | "range";
+  /** w: lebar kolom (px) pas dengan isi angka — judul panjang di-wrap teks (seperti Excel) */
+  w?: number;
 };
 
 /* Kolom CEK STAN LALU sampai paling kanan semuanya ber-filter;
    UNITUP/TARIF/DLPD LM/DLPD tetap ber-filter AutoFilter. */
 const CEK_TABLE: CekColDef[] = [
-  { k: "idpel", label: "IDPEL", t: "txt" },
-  { k: "nama", label: "NAMA", t: "txt" },
-  { k: "unitup", label: "UNITUP", t: "txt", f: "vals" },
-  { k: "tarif", label: "TARIF", t: "txt", f: "vals" },
-  { k: "daya", label: "DAYA", t: "num" },
-  { k: "fk", label: "FKMKWH", t: "num" },
-  { k: "stanLalu", label: "STAN LALU", t: "num" },
-  { k: "stanCabut", label: "STAN CABUT", t: "num" },
-  { k: "stanPasang", label: "STAN PASANG", t: "num" },
-  { k: "stanIni", label: "STAN INI", t: "num" },
-  { k: "kwh", label: "KWH", t: "num" },
-  { k: "kwhEmin", label: "KWH EMIN", t: "num" },
-  { k: "kwhIni", label: "KWH INI", t: "num" },
-  { k: "dlpdLm", label: "DLPD LM", t: "txt", f: "vals" },
-  { k: "dlpd", label: "DLPD", t: "txt", f: "vals" },
-  { k: "cekStan", label: "CEK STAN LALU INI", t: "status", f: "vals" },
-  { k: "dayaLalu", label: "DAYA LALU", t: "num", f: "range" },
-  { k: "kwhLalu", label: "KWH LALU", t: "num", f: "range" },
-  { k: "jnLalu", label: "JN LALU", t: "num", f: "range" },
-  { k: "jnReal", label: "JN REAL", t: "num", f: "range" },
-  { k: "gap", label: "GAP", t: "num", f: "range" },
-  { k: "prosentase", label: "PROSENTASE", t: "pct", f: "range" },
-  { k: "cekPecahan", label: "CEK PECAHAN", t: "status", f: "vals" },
-  { k: "gapEmin", label: "GAP EMIN", t: "num", f: "range" },
-  { k: "pdBongkar", label: "PD BONGKAR PASANG", t: "num", f: "range" },
-  { k: "stanGamet", label: "STAN PASANG GAMET TIDAK 0", t: "status", f: "vals" },
-  { k: "pecahanVsIni", label: "PECAHAN VS INI", t: "status", f: "vals" },
+  { k: "idpel", label: "IDPEL", t: "txt", w: 104 },
+  { k: "nama", label: "NAMA", t: "txt", w: 168 },
+  { k: "unitup", label: "UNITUP", t: "txt", f: "vals", w: 88 },
+  { k: "tarif", label: "TARIF", t: "txt", f: "vals", w: 64 },
+  { k: "daya", label: "DAYA", t: "num", w: 64 },
+  { k: "fk", label: "FKMKWH", t: "num", w: 64 },
+  { k: "stanLalu", label: "STAN LALU", t: "num", w: 76 },
+  { k: "stanCabut", label: "STAN CABUT", t: "num", w: 76 },
+  { k: "stanPasang", label: "STAN PASANG", t: "num", w: 76 },
+  { k: "stanIni", label: "STAN INI", t: "num", w: 76 },
+  { k: "kwh", label: "KWH", t: "num", w: 84 },
+  { k: "kwhEmin", label: "KWH EMIN", t: "num", w: 84 },
+  { k: "kwhIni", label: "KWH INI", t: "num", w: 84 },
+  { k: "dlpdLm", label: "DLPD LM", t: "txt", f: "vals", w: 130 },
+  { k: "dlpd", label: "DLPD", t: "txt", f: "vals", w: 130 },
+  { k: "cekStan", label: "CEK STAN LALU INI", t: "status", f: "vals", w: 92 },
+  { k: "dayaLalu", label: "DAYA LALU", t: "num", f: "range", w: 64 },
+  { k: "kwhLalu", label: "KWH LALU", t: "num", f: "range", w: 84 },
+  { k: "jnLalu", label: "JN LALU", t: "num", f: "range", w: 56 },
+  { k: "jnReal", label: "JN REAL", t: "num", f: "range", w: 56 },
+  { k: "gap", label: "GAP", t: "num", f: "range", w: 72 },
+  { k: "prosentase", label: "PROSENTASE", t: "pct", f: "range", w: 92 },
+  { k: "cekPecahan", label: "CEK PECAHAN", t: "status", f: "vals", w: 84 },
+  { k: "gapEmin", label: "GAP EMIN", t: "num", f: "range", w: 72 },
+  { k: "pdBongkar", label: "PD BONGKAR PASANG", t: "num", f: "range", w: 80 },
+  { k: "stanGamet", label: "STAN PASANG GAMET TIDAK 0", t: "status", f: "vals", w: 76 },
+  { k: "pecahanVsIni", label: "PECAHAN VS INI", t: "status", f: "vals", w: 76 },
 ];
 
 const CEK_LABEL: Partial<Record<keyof CeklisRow, string>> = Object.fromEntries(
   CEK_TABLE.map((c) => [c.k, c.label])
 );
+
+/* lebar total tabel = jumlah lebar kolom (px) — pas isi angka seperti Excel */
+const CEK_LEBAR_TOTAL = CEK_TABLE.reduce((a, c) => a + (c.w ?? 0), 0);
 
 /* ---------- status ringkasan yang bisa DIKLIK → detail ---------- */
 
@@ -1068,7 +1075,7 @@ export default function HomePage() {
     }
     if (t === "status") return <StatusPill v={String(v ?? "")} />;
     const s = String(v ?? "");
-    return <span className="text-slate-600">{s || "—"}</span>;
+    return <span className="block truncate text-slate-600">{s || "—"}</span>;
   }
 
   function eksporCeklisCsv() {
@@ -1648,7 +1655,15 @@ export default function HomePage() {
               className="mt-2 overflow-auto rounded-xl border border-slate-200"
               style={{ maxHeight: "72vh" }}
             >
-              <table className="w-full min-w-[2600px] border-separate border-spacing-0 text-left text-[11px]">
+              <table
+                className="table-fixed border-separate border-spacing-0 text-left text-[11px]"
+                style={{ width: CEK_LEBAR_TOTAL }}
+              >
+                <colgroup>
+                  {CEK_TABLE.map((c) => (
+                    <col key={c.k} style={{ width: c.w }} />
+                  ))}
+                </colgroup>
                 <thead>
                   <tr className="text-[10px] uppercase tracking-wide">
                     {CEK_TABLE.map((c, ci) => {
@@ -1665,7 +1680,7 @@ export default function HomePage() {
                         <th
                           key={c.k}
                           className={
-                            "sticky top-0 z-20 whitespace-nowrap border-b-2 border-red-800 bg-red-600 px-3 py-2.5 font-bold text-white " +
+                            "sticky top-0 z-20 whitespace-normal leading-[1.25] border-b-2 border-red-800 bg-red-600 px-3 py-2 font-bold text-white " +
                             (ci === 0 ? "sticky left-0 z-30 " : "") +
                             (c.t === "num" || c.t === "pct" ? "text-right" : "text-left")
                           }
@@ -1681,7 +1696,7 @@ export default function HomePage() {
                               type="button"
                               onClick={() => putarSort(c.k)}
                               title="Urutkan A-Z / Z-A (klik berulang untuk mengubah arah)"
-                              className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 transition hover:bg-red-500"
+                              className="inline-flex min-w-0 items-center gap-1 rounded-lg px-1.5 py-1 text-left leading-[1.25] transition hover:bg-red-500"
                             >
                               {c.label}
                               {urut && (
@@ -1696,7 +1711,7 @@ export default function HomePage() {
                                 type="button"
                                 onClick={(e) => bukaCekPanel(c.k, e)}
                                 title={`Filter ${c.label}`}
-                                className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 transition hover:bg-red-500"
+                                className="inline-flex shrink-0 items-center gap-1 rounded-lg px-1.5 py-1 transition hover:bg-red-500"
                               >
                                 <Filter
                                   className={
@@ -1734,11 +1749,11 @@ export default function HomePage() {
                           }
                         >
                           {c.k === "nama" ? (
-                            <span className="block max-w-[170px] truncate" title={r.nama}>
+                            <span className="block w-full truncate" title={r.nama}>
                               {r.nama || "—"}
                             </span>
                           ) : c.k === "dlpd" || c.k === "dlpdLm" ? (
-                            <span className="block max-w-[150px] truncate" title={String(r[c.k])}>
+                            <span className="block w-full truncate" title={String(r[c.k])}>
                               {String(r[c.k]) || "—"}
                             </span>
                           ) : (
