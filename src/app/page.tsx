@@ -24,14 +24,12 @@ import {
   FileDown,
   FileSpreadsheet,
   Filter,
-  Info,
   ListChecks,
   Loader2,
   MapPin,
   RefreshCw,
   Search,
   Sigma,
-  SlidersHorizontal,
   UploadCloud,
   Users,
   X,
@@ -42,12 +40,11 @@ import * as XLSX from "xlsx";
 
 /* ============================================================
    CEK DPM — Evaluasi Billing · UP3 Banyuwangi
-   - Satu menu upload: Sorek / DPM dikenali OTOMATIS,
-     multi-sheet dalam satu file juga dikenal per sheet
-   - BLTH diambil dari isi data (bukan tebakan)
+   - Satu menu upload: Sorek / DPM dikenali OTOMATIS
    - Rekap Sorek per bulan (tanpa detail baris)
-   - CEKLIS EVALUASI: rumus persis Excel CEK DPM F2
-   - Data Explorer DPM dengan filter gaya Excel
+   - CEKLIS EVALUASI: rumus persis Excel CEK DPM F2,
+     data ditampilkan SEMUA (data ganda dihapus satu),
+     filter dapat dipilih BEBERAPA sekaligus
    ============================================================ */
 
 const BULAN = [
@@ -143,76 +140,12 @@ type SorekRekap = {
   terakhir: string;
 };
 
-/* ---------- data explorer DPM (filter gaya Excel) ---------- */
-
 type BarisData = {
   _id: number;
   blth: string;
   idpel: string;
-  nopel: string;
-  nama: string;
-  unitup: string;
-  kel: string;
-  tarif: string;
-  daya: number;
-  stanLalu: number;
-  stanCabut: number;
-  stanPasang: number;
-  stanIni: number;
-  kwh: number;
-  dlpd: string;
-  dlpdLm: string;
   filename: string | null;
 };
-
-const EXP_COLS = [
-  "blth", "idpel", "nopel", "nama", "unitup", "kel", "tarif", "daya",
-  "stanLalu", "stanIni", "kwh", "dlpd", "sumber",
-] as const;
-type ExpCol = (typeof EXP_COLS)[number];
-
-const EXP_LABEL: Record<ExpCol, string> = {
-  blth: "BLTH",
-  idpel: "IDPEL",
-  nopel: "NOPEL",
-  nama: "NAMA",
-  unitup: "UNITUP",
-  kel: "KEL",
-  tarif: "TARIF",
-  daya: "DAYA",
-  stanLalu: "STAN LALU",
-  stanIni: "STAN INI",
-  kwh: "KWH PAKAI",
-  dlpd: "DLPD",
-  sumber: "SUMBER",
-};
-
-const EXP_NUM = new Set<string>(["daya", "stanLalu", "stanIni", "kwh"]);
-const EXP_MAX_UNIK = 500;
-
-function expVal(r: BarisData, c: ExpCol): string {
-  if (c === "blth") return r.blth;
-  if (c === "idpel") return r.idpel;
-  if (c === "nopel") return r.nopel;
-  if (c === "nama") return r.nama;
-  if (c === "unitup") return r.unitup;
-  if (c === "kel") return r.kel;
-  if (c === "tarif") return r.tarif;
-  if (c === "daya") return String(r.daya);
-  if (c === "stanLalu") return String(r.stanLalu);
-  if (c === "stanIni") return String(r.stanIni);
-  if (c === "kwh") return String(r.kwh);
-  if (c === "dlpd") return r.dlpd;
-  return r.filename ?? "";
-}
-
-function expTampil(r: BarisData, c: ExpCol): string {
-  const v = expVal(r, c);
-  if (v === "") return "—";
-  if (c === "blth") return blthLabel(v);
-  if (EXP_NUM.has(c)) return nf.format(Number(v));
-  return v;
-}
 
 /* ---------- ceklis evaluasi (rumus CEK DPM F2) ---------- */
 
@@ -282,7 +215,34 @@ const CEK_TABLE: CekColDef[] = [
   { k: "pecahanVsIni", label: "PECAHAN VS INI", t: "status" },
 ];
 
-type CekFilter = "SEMUA" | "TERBALIK" | "GAMET" | "PD" | "SALAH" | "TANPA SOREK";
+/* filter status yang bisa dipilih BEBERAPA sekaligus */
+type CekStatusKey = "TERBALIK" | "GAMET" | "PD" | "SALAH" | "TANPA SOREK";
+const CEK_STATUS: CekStatusKey[] = ["TERBALIK", "GAMET", "PD", "SALAH", "TANPA SOREK"];
+
+function cekCocokStatus(r: CeklisRow, f: CekStatusKey): boolean {
+  if (f === "TERBALIK") return r.cekStan === "TERBALIK";
+  if (f === "GAMET") return r.cekPecahan === "GAMET";
+  if (f === "PD") return r.cekPecahan === "PD";
+  if (f === "SALAH") return r.stanGamet === "SALAH" || r.pecahanVsIni === "SALAH";
+  return r.dayaLalu === null; // TANPA SOREK
+}
+
+/* filter AutoFilter per kolom teks ceklis */
+type CekFilterCol = "unitup" | "tarif" | "dlpdLm" | "dlpd";
+const CEK_FILTER_COLS: CekFilterCol[] = ["unitup", "tarif", "dlpdLm", "dlpd"];
+const CEK_FILTER_LABEL: Record<CekFilterCol, string> = {
+  unitup: "UNITUP",
+  tarif: "TARIF",
+  dlpdLm: "DLPD LM",
+  dlpd: "DLPD",
+};
+
+function cekVal(r: CeklisRow, c: CekFilterCol): string {
+  if (c === "unitup") return r.unitup;
+  if (c === "tarif") return r.tarif;
+  if (c === "dlpdLm") return r.dlpdLm;
+  return r.dlpd;
+}
 
 /* ---------- upload anti-gagal: baca Excel di browser ---------- */
 
@@ -424,20 +384,18 @@ function CountUp({ value, duration = 850 }: { value: number; duration?: number }
   return <>{nf.format(display)}</>;
 }
 
-/* ---------- kartu statistik ---------- */
+/* ---------- kartu statistik (tanpa deskripsi) ---------- */
 
 function StatCard({
   icon: Icon,
   label,
   value,
-  hint,
   accent,
   delay,
 }: {
   icon: React.ComponentType<{ className?: string }>;
   label: string;
   value: React.ReactNode;
-  hint?: string;
   accent: string;
   delay: number;
 }) {
@@ -457,7 +415,6 @@ function StatCard({
       <p className="mt-0.5 text-[11px] font-bold uppercase tracking-wide text-slate-400">
         {label}
       </p>
-      {hint && <p className="mt-0.5 text-[10px] text-slate-400">{hint}</p>}
     </motion.div>
   );
 }
@@ -503,17 +460,9 @@ export default function HomePage() {
   const [dbError, setDbError] = useState<string | null>(null);
   const [now, setNow] = useState<Date | null>(null);
 
-  /* ---- data explorer DPM + rekap sorek ---- */
-  const [rows, setRows] = useState<BarisData[]>([]);
-  const [loadingRows, setLoadingRows] = useState(false);
-  const [rowsError, setRowsError] = useState<string | null>(null);
-  const [rowsDibatasi, setRowsDibatasi] = useState(false);
+  /* ---- rekap sorek + jumlah baris DPM ---- */
+  const [dpmBaris, setDpmBaris] = useState(0);
   const [sorekRekap, setSorekRekap] = useState<SorekRekap[]>([]);
-  const [pilihan, setPilihan] = useState<Partial<Record<ExpCol, string[]>>>({});
-  const [bukaCol, setBukaCol] = useState<ExpCol | null>(null);
-  const [panelPos, setPanelPos] = useState({ x: 0, y: 0 });
-  const [cariCol, setCariCol] = useState("");
-  const [maxTampil, setMaxTampil] = useState(100);
 
   /* ---- ceklis evaluasi ---- */
   const [cekLalu, setCekLalu] = useState<string>(months[1]?.value ?? "");
@@ -524,14 +473,19 @@ export default function HomePage() {
     gametSalah: 0, vsIniSalah: 0, tanpaSorek: 0,
   });
   const [cekSumber, setCekSumber] = useState<{
-    dpmIni: number; dpmUnik: number; sorekLalu: number;
+    dpmIni: number; dpmUnik: number; sorekLalu: number; duplikat: number;
   } | null>(null);
   const [cekLoading, setCekLoading] = useState(false);
   const [cekError, setCekError] = useState<string | null>(null);
   const [cekDone, setCekDone] = useState(false);
   const [cekCari, setCekCari] = useState("");
-  const [cekStatus, setCekStatus] = useState<CekFilter>("SEMUA");
-  const [cekMax, setCekMax] = useState(200);
+  const [cekFilters, setCekFilters] = useState<CekStatusKey[]>([]);
+  const [cekColPilihan, setCekColPilihan] = useState<Partial<Record<CekFilterCol, string[]>>>({});
+  const [cekBukaCol, setCekBukaCol] = useState<CekFilterCol | null>(null);
+  const [cekPanelPos, setCekPanelPos] = useState({ x: 0, y: 0 });
+  const [cekCariCol, setCekCariCol] = useState("");
+  const [cekMax, setCekMax] = useState(800);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -562,41 +516,25 @@ export default function HomePage() {
     refreshHistory();
   }, [refreshHistory]);
 
-  /* ambil baris DPM + rekap sorek */
+  /* ambil rekap sorek + jumlah baris DPM */
   const refreshRows = useCallback(async () => {
-    setLoadingRows(true);
     try {
       const res = await fetch("/api/upload-rows", { cache: "no-store" });
       const json = (await res.json()) as {
         ok?: boolean;
         rows?: BarisData[];
-        dibatasi?: boolean;
         sorekRekap?: SorekRekap[];
-        error?: string;
       };
-      if (json.ok === false && json.error) setRowsError(json.error);
-      else setRowsError(null);
-      setRows(json.rows ?? []);
-      setRowsDibatasi(Boolean(json.dibatasi));
+      setDpmBaris((json.rows ?? []).length);
       setSorekRekap(json.sorekRekap ?? []);
     } catch {
-      setRowsError("Tidak dapat menghubungi server saat memuat data.");
-    } finally {
-      setLoadingRows(false);
+      /* biarkan rekap kosong */
     }
   }, []);
 
   useEffect(() => {
     refreshRows();
   }, [refreshRows]);
-
-  useEffect(() => {
-    setMaxTampil(100);
-  }, [pilihan]);
-
-  useEffect(() => {
-    setCekMax(200);
-  }, [cekRows, cekStatus, cekCari]);
 
   const siap = blth !== "";
   const locked = phase === "uploading";
@@ -629,7 +567,7 @@ export default function HomePage() {
       }
       if (valid.length === 0) {
         throw new Error(
-          "Tidak ada sheet data Sorek/DPM yang dikenali. Sorek memuat kolom BLTH/BTH, IDPEL, TARIF, DAYA, JAMNYALA, PEMKWH. DPM memuat kolom BLTH, IDPEL, NOPEL, NAMA, UNITUP, dst." +
+          "Tidak ada sheet data Sorek/DPM yang dikenali." +
             (ditolak.length ? ` Sheet dilewati: ${ditolak.join(", ")}.` : "")
         );
       }
@@ -662,9 +600,7 @@ export default function HomePage() {
         /* peringatan kualitas data (tidak menggagalkan) */
         const issues: string[] = [];
         if (blthSheet !== blth) {
-          issues.push(
-            `BLTH data terbaca ${blthSheet} — berbeda dari pilihan Anda (${blth}); yang dipakai: ${blthSheet}.`
-          );
+          issues.push(`BLTH data terbaca ${blthSheet} — yang dipakai: ${blthSheet}.`);
         }
         const kosong = s.rows.filter(
           (r) => String(r["IDPEL"] ?? "").trim() === ""
@@ -677,18 +613,7 @@ export default function HomePage() {
           if (v && seen.has(v)) dup += 1;
           else if (v) seen.add(v);
         }
-        if (dup > 0) issues.push(`${dup} baris IDPEL duplikat terdeteksi.`);
-        if (jenis === "DPM") {
-          const terbalik = s.rows.filter((r) => {
-            const a = numC(r["SLALWBP"]);
-            const b = numC(r["SAHLWBP"]);
-            return a > 0 && b > 0 && b < a;
-          }).length;
-          if (terbalik > 0)
-            issues.push(
-              `${terbalik} baris stan LALU-INI terbalik (stan ini < stan lalu).`
-            );
-        }
+        if (dup > 0) issues.push(`${dup} baris IDPEL duplikat — satu saja dipakai.`);
 
         let terkirim = 0;
         for (let i = 0; i < nBagian; i++) {
@@ -755,11 +680,9 @@ export default function HomePage() {
       setDurasi(ms);
       setPhase("done");
       setResult({ ok: true, sheets: hasilSheets });
-      toast.success("Upload selesai", {
-        description: `${hasilSheets.length} sheet · ${nf.format(terkirimTotal)} baris tersimpan · ${(
-          ms / 1000
-        ).toFixed(1)} detik`,
-      });
+      toast.success(
+        `Upload selesai — ${nf.format(terkirimTotal)} baris · ${(ms / 1000).toFixed(1)} detik`
+      );
       refreshHistory();
       refreshRows();
     } catch (e) {
@@ -773,64 +696,6 @@ export default function HomePage() {
       setResult({ ok: false, error: msg });
       toast.error("Upload gagal", { description: msg.slice(0, 140) });
     }
-  }
-
-  /* ---------- data explorer: interaksi filter ---------- */
-
-  function toggleNilai(c: ExpCol, v: string) {
-    setPilihan((p) => {
-      const cur = p[c] ?? [];
-      const nxt = cur.includes(v) ? cur.filter((x) => x !== v) : [...cur, v];
-      const q = { ...p };
-      if (nxt.length === 0) delete q[c];
-      else q[c] = nxt;
-      return q;
-    });
-  }
-
-  function hapusFilterCol(c: ExpCol) {
-    setPilihan((p) => {
-      const q = { ...p };
-      delete q[c];
-      return q;
-    });
-  }
-
-  function resetFilter() {
-    setPilihan({});
-    setCariCol("");
-    setBukaCol(null);
-  }
-
-  function bukaPanel(c: ExpCol, e: React.MouseEvent<HTMLButtonElement>) {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = Math.max(8, Math.min(rect.left, window.innerWidth - 252));
-    let y = rect.bottom + 6;
-    if (y + 400 > window.innerHeight) y = Math.max(8, rect.top - 406);
-    setPanelPos({ x, y });
-    setCariCol("");
-    setBukaCol(c);
-  }
-
-  function eksporCsv() {
-    const head = EXP_COLS.map((c) => EXP_LABEL[c]);
-    const esc = (s: unknown) => `"${String(s ?? "").replace(/"/g, '""')}"`;
-    const lines = [head.join(";")];
-    for (const r of barisTersaring) {
-      lines.push(EXP_COLS.map((c) => esc(expVal(r, c))).join(";"));
-    }
-    const blob = new Blob(["\uFEFF" + lines.join("\r\n")], {
-      type: "text/csv;charset=utf-8;",
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `data-dpm-terfilter-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-    toast.success("CSV berhasil diekspor", {
-      description: `${nf.format(barisTersaring.length)} baris hasil filter`,
-    });
   }
 
   /* ---------- ceklis evaluasi ---------- */
@@ -847,7 +712,7 @@ export default function HomePage() {
         ok?: boolean;
         rows?: CeklisRow[];
         ringkasan?: typeof cekRing;
-        sumber?: typeof cekSumber;
+        sumber?: { dpmIni: number; dpmUnik: number; sorekLalu: number; duplikat?: number };
         error?: string;
       };
       if (json.ok === false) {
@@ -863,11 +728,24 @@ export default function HomePage() {
             gamet: 0, gametSalah: 0, vsIniSalah: 0, tanpaSorek: 0,
           }
         );
-        setCekSumber(json.sumber ?? null);
+        const s = json.sumber ?? null;
+        setCekSumber(
+          s
+            ? {
+                dpmIni: s.dpmIni,
+                dpmUnik: s.dpmUnik,
+                sorekLalu: s.sorekLalu,
+                duplikat: s.duplikat ?? s.dpmIni - s.dpmUnik,
+              }
+            : null
+        );
+        setCekFilters([]);
+        setCekColPilihan({});
+        setCekCari("");
         setCekDone(true);
-        toast.success("Ceklis tersusun", {
-          description: `${nf.format(json.rows?.length ?? 0)} baris IDPEL dievaluasi`,
-        });
+        toast.success(
+          `Ceklis tersusun — ${nf.format(json.rows?.length ?? 0)} baris dievaluasi`
+        );
       }
     } catch {
       setCekError("Tidak dapat menghubungi server saat menyusun ceklis.");
@@ -877,19 +755,77 @@ export default function HomePage() {
     }
   }
 
+  /* ---------- ceklis: interaksi filter multi ---------- */
+
+  function toggleStatus(f: CekStatusKey) {
+    setCekFilters((cur) =>
+      cur.includes(f) ? cur.filter((x) => x !== f) : [...cur, f]
+    );
+  }
+
+  function toggleCekNilai(c: CekFilterCol, v: string) {
+    setCekColPilihan((p) => {
+      const cur = p[c] ?? [];
+      const nxt = cur.includes(v) ? cur.filter((x) => x !== v) : [...cur, v];
+      const q = { ...p };
+      if (nxt.length === 0) delete q[c];
+      else q[c] = nxt;
+      return q;
+    });
+  }
+
+  function hapusCekCol(c: CekFilterCol) {
+    setCekColPilihan((p) => {
+      const q = { ...p };
+      delete q[c];
+      return q;
+    });
+  }
+
+  function resetCekFilter() {
+    setCekFilters([]);
+    setCekColPilihan({});
+    setCekCari("");
+    setCekBukaCol(null);
+  }
+
+  function bukaCekPanel(c: CekFilterCol, e: React.MouseEvent<HTMLButtonElement>) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = Math.max(8, Math.min(rect.left, window.innerWidth - 252));
+    let y = rect.bottom + 6;
+    if (y + 400 > window.innerHeight) y = Math.max(8, rect.top - 406);
+    setCekPanelPos({ x, y });
+    setCekCariCol("");
+    setCekBukaCol(c);
+  }
+
+  /* ---------- ceklis: turunan data ---------- */
+
+  const cekUnik = useMemo(() => {
+    const out: Partial<Record<CekFilterCol, { v: string; n: number }[]>> = {};
+    for (const c of CEK_FILTER_COLS) {
+      const hitung = new Map<string, number>();
+      for (const r of cekRows) {
+        const v = cekVal(r, c);
+        hitung.set(v, (hitung.get(v) ?? 0) + 1);
+      }
+      const arr = Array.from(hitung.entries()).map(([v, n]) => ({ v, n }));
+      arr.sort((a, b) => a.v.localeCompare(b.v, "id"));
+      out[c] = arr;
+    }
+    return out;
+  }, [cekRows]);
+
   const cekTampil = useMemo(() => {
     const q = cekCari.trim().toLowerCase();
+    const cols = Object.keys(cekColPilihan) as CekFilterCol[];
     return cekRows.filter((r) => {
-      if (cekStatus === "TERBALIK" && r.cekStan !== "TERBALIK") return false;
-      if (cekStatus === "GAMET" && r.cekPecahan !== "GAMET") return false;
-      if (cekStatus === "PD" && r.cekPecahan !== "PD") return false;
-      if (
-        cekStatus === "SALAH" &&
-        r.stanGamet !== "SALAH" &&
-        r.pecahanVsIni !== "SALAH"
-      )
+      if (cekFilters.length > 0 && !cekFilters.some((f) => cekCocokStatus(r, f)))
         return false;
-      if (cekStatus === "TANPA SOREK" && r.dayaLalu !== null) return false;
+      for (const c of cols) {
+        const sel = cekColPilihan[c];
+        if (sel && sel.length > 0 && !sel.includes(cekVal(r, c))) return false;
+      }
       if (!q) return true;
       return (
         r.idpel.toLowerCase().includes(q) ||
@@ -897,7 +833,37 @@ export default function HomePage() {
         r.unitup.toLowerCase().includes(q)
       );
     });
-  }, [cekRows, cekCari, cekStatus]);
+  }, [cekRows, cekFilters, cekColPilihan, cekCari]);
+
+  const cekListPanel = useMemo(() => {
+    if (!cekBukaCol) return [];
+    const arr = cekUnik[cekBukaCol] ?? [];
+    const q = cekCariCol.trim().toLowerCase();
+    const hasil = q ? arr.filter((x) => x.v.toLowerCase().includes(q)) : arr;
+    return hasil.slice(0, 400);
+  }, [cekBukaCol, cekUnik, cekCariCol]);
+
+  /* reset jumlah tampil saat data / filter berubah */
+  useEffect(() => {
+    setCekMax(800);
+  }, [cekRows, cekFilters, cekColPilihan, cekCari]);
+
+  /* muat semua baris secara otomatis saat digulir */
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el) return;
+    if (cekMax >= cekTampil.length) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setCekMax((m) => Math.min(m + 800, cekTampil.length));
+        }
+      },
+      { rootMargin: "800px" }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [cekMax, cekTampil.length, cekDone]);
 
   function cekCell(v: unknown, t: CekColDef["t"]) {
     if (t === "num") {
@@ -948,9 +914,7 @@ export default function HomePage() {
     a.download = `ceklis-evaluasi-${cekIni}-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-    toast.success("CSV ceklis diekspor", {
-      description: `${nf.format(cekTampil.length)} baris hasil filter`,
-    });
+    toast.success(`CSV ceklis diekspor — ${nf.format(cekTampil.length)} baris`);
   }
 
   /* ---------- statistik & grafik dari riwayat ---------- */
@@ -986,47 +950,15 @@ export default function HomePage() {
     return { totalPlg, untukLalu, untukIni };
   }, [sorekRekap, cekLalu, cekIni]);
 
-  /* ---------- data explorer: turunan data ---------- */
-  const unik = useMemo(() => {
-    const out: Partial<Record<ExpCol, { v: string; n: number }[]>> = {};
-    for (const c of EXP_COLS) {
-      const hitung = new Map<string, number>();
-      for (const r of rows) {
-        const v = expVal(r, c);
-        hitung.set(v, (hitung.get(v) ?? 0) + 1);
-      }
-      const arr = Array.from(hitung.entries()).map(([v, n]) => ({ v, n }));
-      if (EXP_NUM.has(c)) arr.sort((a, b) => Number(a.v) - Number(b.v));
-      else arr.sort((a, b) => a.v.localeCompare(b.v, "id"));
-      out[c] = arr;
-    }
-    return out;
-  }, [rows]);
-
-  const barisTersaring = useMemo(
-    () =>
-      rows.filter((r) =>
-        (Object.keys(pilihan) as ExpCol[]).every((c) => {
-          const sel = pilihan[c];
-          if (!sel || sel.length === 0) return true;
-          return sel.includes(expVal(r, c));
-        })
-      ),
-    [rows, pilihan]
-  );
-
-  const listPanel = useMemo(() => {
-    if (!bukaCol) return [];
-    const arr = unik[bukaCol] ?? [];
-    const q = cariCol.trim().toLowerCase();
-    const hasil = q ? arr.filter((x) => x.v.toLowerCase().includes(q)) : arr;
-    return hasil.slice(0, EXP_MAX_UNIK);
-  }, [bukaCol, unik, cariCol]);
+  const jumlahFilterAktif =
+    cekFilters.length +
+    Object.keys(cekColPilihan).length +
+    (cekCari.trim() !== "" ? 1 : 0);
 
   return (
     <div className="pb-16">
       {/* ================= HERO ================= */}
-      <section className="relative overflow-hidden rounded-3xl bg-slate-900 px-6 py-12 text-white shadow-2xl shadow-slate-900/30 sm:px-10 sm:py-14">
+      <section className="relative overflow-hidden rounded-3xl bg-slate-900 px-6 py-10 text-white shadow-2xl shadow-slate-900/30 sm:px-10 sm:py-12">
         <div className="aurora aurora-1" style={{ top: "-6rem", left: "-5rem" }} />
         <div className="aurora aurora-2" style={{ bottom: "-8rem", left: "30%" }} />
         <div className="aurora aurora-3" style={{ top: "-4rem", right: "-6rem" }} />
@@ -1040,7 +972,7 @@ export default function HomePage() {
           >
             <span className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-[11px] font-bold uppercase tracking-wider ring-1 ring-white/15 backdrop-blur">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              UP3 Banyuwangi · Aplikasi Internal
+              UP3 Banyuwangi
             </span>
             <h1 className="mt-4 text-3xl font-extrabold leading-tight tracking-tight sm:text-[42px]">
               Evaluasi Billing
@@ -1048,13 +980,6 @@ export default function HomePage() {
                 Ceklis Rumus CEK DPM F2
               </span>
             </h1>
-            <p className="mt-4 max-w-xl text-sm leading-relaxed text-slate-300 sm:text-base">
-              Unggah Sorek dan DPM dalam satu menu — jenis file dikenali
-              otomatis, BLTH dibaca dari isi data. Ceklis evaluasi memakai
-              rumus persis Excel CEK DPM F2: DAYA LALU &amp; KWH LALU
-              di-VLOOKUP dari Sorek, lengkap dengan cek pecahan, GAMET, dan
-              PD bongkar pasang.
-            </p>
           </motion.div>
 
           <motion.div
@@ -1065,11 +990,11 @@ export default function HomePage() {
           >
             <span className="inline-flex items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-xs font-semibold text-slate-200 ring-1 ring-white/10 backdrop-blur">
               <Clock className="h-3.5 w-3.5 text-sky-300" />
-              {now ? `${dateFmt.format(now)} · ${clockFmt.format(now)} WIB` : "Memuat waktu…"}
+              {now ? `${dateFmt.format(now)} · ${clockFmt.format(now)} WIB` : "—"}
             </span>
             <span className="inline-flex items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-xs font-semibold text-slate-200 ring-1 ring-white/10 backdrop-blur">
               <MapPin className="h-3.5 w-3.5 text-emerald-300" />
-              Level UP3 · 5 ULP
+              Level UP3
             </span>
           </motion.div>
         </div>
@@ -1087,7 +1012,7 @@ export default function HomePage() {
             <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-[13px] font-extrabold text-white">
               1
             </span>
-            Pusat Upload — Sorek &amp; DPM (otomatis)
+            Pusat Upload
           </h2>
           <span
             className={
@@ -1112,10 +1037,9 @@ export default function HomePage() {
         </div>
 
         <div className="grid gap-6 lg:grid-cols-5">
-          {/* kiri: BLTH + petunjuk */}
           <div className="lg:col-span-2">
             <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wide text-slate-400">
-              BLTH (Bulan-Tahun) — 24 periode terakhir
+              BLTH
             </label>
             <div className="relative">
               <CalendarDays className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -1134,36 +1058,23 @@ export default function HomePage() {
               <ChevronDown className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             </div>
 
-            <div className="mt-3 flex items-start gap-2.5 rounded-xl bg-sky-50 px-4 py-3 ring-1 ring-sky-100">
-              <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-600" />
-              <p className="text-[11px] leading-relaxed text-sky-800">
-                Satu menu untuk semua file. Jenis <b>SOREK</b> / <b>DPM</b>{" "}
-                dikenali otomatis dari kolomnya; file dengan banyak sheet data
-                diproses <b>per sheet</b>. BLTH disimpan mengikuti isi data —
-                misal Sorek Oktober untuk evaluasi rekening November.
-              </p>
-            </div>
-
             <a
               href="/templates/template-sorek.xlsx"
               download
               className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border-2 border-dashed border-emerald-300 bg-emerald-50/50 py-3 text-xs font-extrabold text-emerald-700 transition hover:border-emerald-500 hover:bg-emerald-50"
             >
               <FileDown className="h-4 w-4" />
-              Unduh Template Sorek (TARIF)
+              Unduh Template Sorek
             </a>
           </div>
 
-          {/* kanan: dropzone + progres + hasil */}
           <div className="lg:col-span-3">
             {file && (
               <div className="mb-4 flex items-center gap-3 rounded-xl bg-slate-50 p-3 ring-1 ring-slate-200">
                 <FileSpreadsheet className="h-8 w-8 shrink-0 text-emerald-600" />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-bold text-slate-800">{file.name}</p>
-                  <p className="text-[11px] text-slate-500">
-                    {fmtSize(file.size)} · {file.type || "Excel"} · siap diperiksa
-                  </p>
+                  <p className="text-[11px] text-slate-500">{fmtSize(file.size)}</p>
                 </div>
                 <button
                   type="button"
@@ -1211,10 +1122,7 @@ export default function HomePage() {
                 }
               />
               <p className="mt-2.5 text-sm font-bold text-slate-700">
-                Tarik file Excel ke sini — Sorek atau DPM
-              </p>
-              <p className="mt-0.5 text-[11px] text-slate-400">
-                SOREK: BLTH, IDPEL, TARIF, DAYA, JAMNYALA, PEMKWH · DPM: kolom rekening NOP AMR
+                Tarik file Excel ke sini
               </p>
             </label>
 
@@ -1233,7 +1141,7 @@ export default function HomePage() {
               ) : (
                 <>
                   <Zap className="h-4 w-4" />
-                  Unggah &amp; Periksa
+                  Unggah
                 </>
               )}
             </motion.button>
@@ -1293,9 +1201,6 @@ export default function HomePage() {
                     </div>
                   ))}
                 </div>
-                <p className="mt-1.5 text-[11px] text-emerald-700">
-                  Total durasi {(durasi / 1000).toFixed(1)} detik.
-                </p>
               </div>
             )}
 
@@ -1319,7 +1224,6 @@ export default function HomePage() {
           icon={CheckCircle2}
           label="Periode Sorek Terupload"
           value={<CountUp value={sorekRekap.length} />}
-          hint="bulan dengan data sorek"
           accent="bg-emerald-100 text-emerald-700"
           delay={0.1}
         />
@@ -1327,15 +1231,13 @@ export default function HomePage() {
           icon={Users}
           label="Total Pelanggan Sorek"
           value={<CountUp value={sorekStatus.totalPlg} />}
-          hint="baris sorek terakhir tiap bulan"
           accent="bg-sky-100 text-sky-700"
           delay={0.16}
         />
         <StatCard
           icon={Database}
           label="Baris DPM Tersimpan"
-          value={<CountUp value={rows.length} />}
-          hint="tampil di Data Explorer"
+          value={<CountUp value={dpmBaris} />}
           accent="bg-slate-900 text-white"
           delay={0.22}
         />
@@ -1343,7 +1245,6 @@ export default function HomePage() {
           icon={Zap}
           label="Upload Tersimpan"
           value={<CountUp value={stats.totalUpload} />}
-          hint="100 riwayat terakhir"
           accent="bg-amber-100 text-amber-700"
           delay={0.28}
         />
@@ -1351,28 +1252,15 @@ export default function HomePage() {
 
       {/* ================= REKAP SOREK ================= */}
       <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-          <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-            Rekap Data Sorek — Sudah Terupload
-          </h3>
-          <span className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
-            tanpa detail baris · rekap per BLTH
-          </span>
-        </div>
-        <p className="text-[11px] leading-relaxed text-slate-400">
-          Baris Sorek tidak ditampilkan satu-satu — cukup rekap per periode.
-          Sorek dipakai sebagai sumber DAYA LALU &amp; KWH LALU pada Ceklis
-          Evaluasi.
-        </p>
+        <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+          Rekap Data Sorek
+        </h3>
 
         {sorekRekap.length === 0 ? (
           <div className="mt-3 flex flex-col items-center justify-center rounded-xl bg-slate-50 py-8 text-center ring-1 ring-slate-200">
             <FileSpreadsheet className="h-8 w-8 text-slate-300" />
             <p className="mt-2 text-sm font-bold text-slate-500">Sorek belum diunggah</p>
-            <p className="mt-0.5 text-[11px] text-slate-400">
-              Unggah file Sorek di Pusat Upload untuk memulai rekap.
-            </p>
           </div>
         ) : (
           <div className="mt-3 flex flex-wrap gap-2">
@@ -1390,13 +1278,7 @@ export default function HomePage() {
                       SOREK {blthLabel(r.blth)} TERUPLOAD
                     </p>
                     <p className="text-[10px] font-semibold text-emerald-700">
-                      {nf.format(r.baris)} pelanggan · {r.files} file ·{" "}
-                      {r.terakhir
-                        ? new Date(r.terakhir).toLocaleDateString("id-ID", {
-                            day: "numeric",
-                            month: "short",
-                          })
-                        : "-"}
+                      {nf.format(r.baris)} pelanggan · {r.files} file
                     </p>
                   </div>
                 </div>
@@ -1410,18 +1292,9 @@ export default function HomePage() {
         <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
             <Sigma className="h-4 w-4 text-red-600" />
-            Ceklis Evaluasi — Rumus Excel CEK DPM F2
+            Ceklis Evaluasi
           </h3>
-          <span className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
-            DPM periode INI × Sorek periode LALU
-          </span>
         </div>
-        <p className="text-[11px] leading-relaxed text-slate-400">
-          Setiap baris DPM dievaluasi: KWH EMIN = DAYA×40÷1000, KWH INI =
-          MAX(KWH, KWH EMIN), DAYA LALU &amp; KWH LALU dari Sorek, cek stan
-          terbalik, cek pecahan (PD / GAMET), GAP EMIN, PD bongkar pasang,
-          stan pasang gamet, dan pecahan vs ini.
-        </p>
 
         <div className="mt-3 flex flex-wrap items-end gap-2">
           <div>
@@ -1476,7 +1349,6 @@ export default function HomePage() {
             )}
           </motion.button>
 
-          {/* status sorek utk periode lalu */}
           {sorekStatus.untukLalu ? (
             <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-100 px-3 py-2 text-[11px] font-bold text-emerald-800 ring-1 ring-emerald-200">
               <CheckCircle2 className="h-3.5 w-3.5" />
@@ -1486,12 +1358,6 @@ export default function HomePage() {
             <span className="inline-flex items-center gap-1.5 rounded-lg bg-amber-100 px-3 py-2 text-[11px] font-bold text-amber-800 ring-1 ring-amber-200">
               <AlertTriangle className="h-3.5 w-3.5" />
               Sorek periode LALU belum diunggah
-            </span>
-          )}
-          {sorekStatus.untukIni && (
-            <span className="inline-flex items-center gap-1.5 rounded-lg bg-sky-100 px-3 py-2 text-[11px] font-bold text-sky-800 ring-1 ring-sky-200">
-              <Database className="h-3.5 w-3.5" />
-              Sorek {blthLabel(cekIni)} juga ada ({nf.format(sorekStatus.untukIni.baris)})
             </span>
           )}
           {cekLalu === cekIni && (
@@ -1536,15 +1402,14 @@ export default function HomePage() {
               <span className="rounded-lg bg-slate-100 px-3 py-1.5 text-[11px] font-extrabold text-slate-600">
                 TANPA SOREK: {nf.format(cekRing.tanpaSorek)}
               </span>
+              {cekSumber && cekSumber.duplikat > 0 && (
+                <span className="rounded-lg bg-slate-100 px-3 py-1.5 text-[11px] font-extrabold text-slate-600">
+                  GANDA DIHAPUS: {nf.format(cekSumber.duplikat)}
+                </span>
+              )}
             </div>
-            {cekSumber && (
-              <p className="mt-1 text-[11px] font-semibold text-slate-500">
-                Sumber — DPM INI {nf.format(cekSumber.dpmIni)} baris ({nf.format(cekSumber.dpmUnik)}{" "}
-                IDPEL unik) · SOREK LALU cocok {nf.format(cekSumber.sorekLalu)} IDPEL
-              </p>
-            )}
 
-            {/* filter + cari + ekspor */}
+            {/* filter: cari + beberapa status + ekspor */}
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
@@ -1555,21 +1420,37 @@ export default function HomePage() {
                   className="w-56 rounded-lg border border-slate-200 py-1.5 pl-8 pr-2 text-xs text-slate-700 outline-none transition focus:border-slate-400"
                 />
               </div>
-              {(["SEMUA", "TERBALIK", "GAMET", "PD", "SALAH", "TANPA SOREK"] as CekFilter[]).map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  onClick={() => setCekStatus(s)}
-                  className={
-                    "rounded-lg px-3 py-1.5 text-[11px] font-bold transition " +
-                    (cekStatus === s
-                      ? "bg-red-600 text-white"
-                      : "border border-slate-200 text-slate-600 hover:bg-slate-50")
-                  }
-                >
-                  {s}
-                </button>
-              ))}
+              <button
+                type="button"
+                onClick={() => setCekFilters([])}
+                className={
+                  "rounded-lg px-3 py-1.5 text-[11px] font-bold transition " +
+                  (cekFilters.length === 0
+                    ? "bg-red-600 text-white"
+                    : "border border-slate-200 text-slate-600 hover:bg-slate-50")
+                }
+              >
+                SEMUA
+              </button>
+              {CEK_STATUS.map((s) => {
+                const aktif = cekFilters.includes(s);
+                return (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => toggleStatus(s)}
+                    className={
+                      "rounded-lg px-3 py-1.5 text-[11px] font-bold transition " +
+                      (aktif
+                        ? "bg-red-600 text-white"
+                        : "border border-slate-200 text-slate-600 hover:bg-slate-50")
+                    }
+                  >
+                    {s}
+                    {aktif && <span className="ml-1 font-black">✓</span>}
+                  </button>
+                );
+              })}
               <button
                 type="button"
                 onClick={eksporCeklisCsv}
@@ -1580,30 +1461,111 @@ export default function HomePage() {
                 Ekspor CSV
               </button>
               <span className="text-[11px] font-semibold text-slate-500">
-                Menampilkan {nf.format(Math.min(cekMax, cekTampil.length))} dari{" "}
-                {nf.format(cekTampil.length)} baris
+                {cekMax >= cekTampil.length
+                  ? `Semua ${nf.format(cekTampil.length)} baris ditampilkan`
+                  : `${nf.format(cekMax)} / ${nf.format(cekTampil.length)} baris — gulir untuk melihat semua`}
               </span>
             </div>
 
-            {/* tabel selebar mungkin */}
+            {/* chip filter kolom aktif */}
+            {jumlahFilterAktif > 0 && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {cekFilters.map((s) => (
+                  <span
+                    key={s}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-2.5 py-1 text-[10px] font-bold text-white"
+                  >
+                    {s}
+                    <button
+                      type="button"
+                      onClick={() => toggleStatus(s)}
+                      className="rounded-full bg-white/20 px-1 text-[11px] leading-none hover:bg-white/40"
+                      aria-label={`Hapus filter ${s}`}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                {(Object.keys(cekColPilihan) as CekFilterCol[]).map((c) => (
+                  <span
+                    key={c}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-2.5 py-1 text-[10px] font-bold text-white"
+                  >
+                    {CEK_FILTER_LABEL[c]}: {(cekColPilihan[c] ?? []).length} nilai
+                    <button
+                      type="button"
+                      onClick={() => hapusCekCol(c)}
+                      className="rounded-full bg-white/20 px-1 text-[11px] leading-none hover:bg-white/40"
+                      aria-label={`Hapus filter ${CEK_FILTER_LABEL[c]}`}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                {cekCari.trim() !== "" && (
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-700 px-2.5 py-1 text-[10px] font-bold text-white">
+                    CARI: {cekCari.trim()}
+                    <button
+                      type="button"
+                      onClick={() => setCekCari("")}
+                      className="rounded-full bg-white/20 px-1 text-[11px] leading-none hover:bg-white/40"
+                      aria-label="Hapus pencarian"
+                    >
+                      ×
+                    </button>
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={resetCekFilter}
+                  className="rounded-lg border border-slate-200 px-2.5 py-1 text-[10px] font-bold text-slate-600 transition hover:bg-slate-50"
+                >
+                  Reset semua filter
+                </button>
+              </div>
+            )}
+
+            {/* tabel selebar mungkin — SEMUA baris ditampilkan */}
             <div className="mt-2 overflow-x-auto rounded-xl border border-slate-200">
               <table className="w-full min-w-[2600px] text-left text-[11px]">
                 <thead>
                   <tr className="border-b-2 border-red-800 bg-red-600 text-[10px] uppercase tracking-wide text-white">
-                    <th className="sticky left-0 z-10 bg-red-600 px-3 py-2.5 text-left">
-                      IDPEL
-                    </th>
-                    {CEK_TABLE.slice(1).map((c) => (
-                      <th
-                        key={c.k}
-                        className={
-                          "whitespace-nowrap px-3 py-2.5 text-left " +
-                          (c.t === "num" || c.t === "pct" ? "text-right" : "")
-                        }
-                      >
-                        {c.label}
-                      </th>
-                    ))}
+                    {CEK_TABLE.map((c) => {
+                      const bisaFilter =
+                        c.k === "unitup" || c.k === "tarif" || c.k === "dlpdLm" || c.k === "dlpd";
+                      const col = c.k as CekFilterCol;
+                      const aktif = bisaFilter ? (cekColPilihan[col] ?? []).length : 0;
+                      return (
+                        <th
+                          key={c.k}
+                          className={
+                            "whitespace-nowrap px-3 py-2.5 text-left " +
+                            (c.t === "num" || c.t === "pct" ? "text-right" : "")
+                          }
+                        >
+                          {bisaFilter ? (
+                            <button
+                              type="button"
+                              onClick={(e) => bukaCekPanel(col, e)}
+                              className="inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 font-bold transition hover:bg-red-500"
+                              title={`Filter ${c.label}`}
+                            >
+                              {c.label}
+                              {aktif > 0 && (
+                                <span className="rounded-full bg-white px-1.5 py-0.5 text-[9px] font-extrabold text-red-700">
+                                  {aktif}
+                                </span>
+                              )}
+                              <Filter
+                                className={"h-3 w-3 " + (aktif > 0 ? "text-white" : "text-red-200")}
+                              />
+                            </button>
+                          ) : (
+                            c.label
+                          )}
+                        </th>
+                      );
+                    })}
                   </tr>
                 </thead>
                 <tbody>
@@ -1612,10 +1574,7 @@ export default function HomePage() {
                       key={`${r.idpel}-${i}`}
                       className="border-b border-slate-100 transition last:border-0 hover:bg-red-50/30"
                     >
-                      <td className="sticky left-0 z-10 whitespace-nowrap bg-white px-3 py-2 font-mono font-semibold text-slate-800">
-                        {r.idpel}
-                      </td>
-                      {CEK_TABLE.slice(1).map((c) => (
+                      {CEK_TABLE.map((c) => (
                         <td
                           key={c.k}
                           className={
@@ -1649,14 +1608,14 @@ export default function HomePage() {
               </table>
             </div>
 
-            {cekTampil.length > cekMax && (
-              <button
-                type="button"
-                onClick={() => setCekMax((m) => m + 200)}
-                className="mt-3 w-full rounded-xl border border-slate-200 py-2.5 text-xs font-bold text-slate-600 transition hover:bg-slate-50"
-              >
-                Tampilkan 200 baris lagi (sisa {nf.format(cekTampil.length - cekMax)})
-              </button>
+            {/* penanda muat otomatis: semua baris tetap dimuat saat digulir */}
+            {cekMax < cekTampil.length && (
+              <div ref={sentinelRef} className="flex items-center justify-center gap-2 py-3">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400" />
+                <span className="text-[11px] font-semibold text-slate-400">
+                  Memuat baris berikutnya…
+                </span>
+              </div>
             )}
           </>
         )}
@@ -1665,39 +1624,76 @@ export default function HomePage() {
           <div className="mt-4 flex flex-col items-center justify-center rounded-xl bg-slate-50 py-10 text-center ring-1 ring-slate-200">
             <ListChecks className="h-9 w-9 text-slate-300" />
             <p className="mt-3 text-sm font-bold text-slate-500">Ceklis belum disusun</p>
-            <p className="mt-0.5 max-w-md text-[11px] leading-relaxed text-slate-400">
-              Pilih periode LALU (Sorek) dan INI (DPM) lalu tekan Susun Ceklis.
-              Rumus otomatis mengikuti sheet EVALUASI file CEK DPM F2.
-            </p>
           </div>
         )}
 
-        {/* legenda rumus */}
-        <div className="mt-4 grid gap-2 rounded-xl bg-slate-50 p-3 ring-1 ring-slate-200 lg:grid-cols-2">
-          <p className="text-[11px] leading-relaxed text-slate-600">
-            <b>KWH EMIN</b> = DAYA × 40 ÷ 1000 · <b>KWH INI</b> = MAX(KWH, KWH EMIN) ·{" "}
-            <b>GAP EMIN</b> = KWH INI − KWH EMIN
-          </p>
-          <p className="text-[11px] leading-relaxed text-slate-600">
-            <b>CEK STAN LALU INI</b> = BENAR bila STAN INI ≥ STAN LALU; selain itu{" "}
-            <b>TERBALIK</b> (LBKB).
-          </p>
-          <p className="text-[11px] leading-relaxed text-slate-600">
-            <b>DAYA LALU</b> &amp; <b>KWH LALU</b> = VLOOKUP IDPEL pada Sorek periode LALU ·{" "}
-            <b>JN LALU</b> = KWH LALU ÷ DAYA LALU × 1000 · <b>JN REAL</b> = KWH ÷ DAYA × 1000
-          </p>
-          <p className="text-[11px] leading-relaxed text-slate-600">
-            <b>GAP</b> = KWH INI − KWH LALU · <b>PROSENTASE</b> = GAP ÷ KWH LALU
-          </p>
-          <p className="text-[11px] leading-relaxed text-slate-600">
-            <b>CEK PECAHAN</b>: DLPD &ldquo;J REKENING PECAHAN&rdquo; → STAN PASANG = STAN
-            CABUT beri <b>PD</b>; selisih beri <b>GAMET</b>.
-          </p>
-          <p className="text-[11px] leading-relaxed text-slate-600">
-            <b>PD BONGKAR PASANG</b> = STAN PASANG − STAN CABUT · <b>STAN PASANG GAMET ≠ 0</b>:
-            SALAH bila &gt; 0 · <b>PECAHAN VS INI</b>: SALAH bila STAN INI &lt; STAN PASANG.
-          </p>
-        </div>
+        {/* panel filter kolom (pilih BEBERAPA nilai, gaya AutoFilter Excel) */}
+        {cekBukaCol && (
+          <>
+            <div className="fixed inset-0 z-40" onClick={() => setCekBukaCol(null)} />
+            <div
+              className="fixed z-50 w-60 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-2xl shadow-slate-900/25"
+              style={{ left: cekPanelPos.x, top: cekPanelPos.y }}
+            >
+              <p className="px-1 pb-1.5 text-[10px] font-extrabold uppercase tracking-wide text-slate-400">
+                Filter {CEK_FILTER_LABEL[cekBukaCol]}
+              </p>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  autoFocus
+                  value={cekCariCol}
+                  onChange={(e) => setCekCariCol(e.target.value)}
+                  placeholder="Cari nilai…"
+                  className="w-full rounded-lg border border-slate-200 py-1.5 pl-8 pr-2 text-xs text-slate-700 outline-none transition focus:border-slate-400"
+                />
+              </div>
+              <div className="mt-2 max-h-56 overflow-auto">
+                {cekListPanel.map((x) => {
+                  const terpilih = (cekColPilihan[cekBukaCol] ?? []).includes(x.v);
+                  return (
+                    <label
+                      key={x.v || "(kosong)"}
+                      className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={terpilih}
+                        onChange={() => toggleCekNilai(cekBukaCol, x.v)}
+                        className="h-3.5 w-3.5 accent-red-600"
+                      />
+                      <span className="min-w-0 flex-1 truncate">
+                        {x.v === "" ? "(kosong)" : x.v}
+                      </span>
+                      <span className="text-[10px] text-slate-400">{nf.format(x.n)}</span>
+                    </label>
+                  );
+                })}
+                {cekListPanel.length === 0 && (
+                  <p className="px-2 py-3 text-center text-[11px] text-slate-400">
+                    Tidak ada nilai yang cocok
+                  </p>
+                )}
+              </div>
+              <div className="mt-2 flex gap-1.5 border-t border-slate-100 pt-2">
+                <button
+                  type="button"
+                  onClick={() => hapusCekCol(cekBukaCol)}
+                  className="flex-1 rounded-lg border border-slate-200 px-2 py-1.5 text-[10px] font-bold text-slate-600 transition hover:bg-slate-50"
+                >
+                  Kosongkan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCekBukaCol(null)}
+                  className="flex-1 rounded-lg bg-slate-900 px-2 py-1.5 text-[10px] font-bold text-white transition hover:bg-slate-800"
+                >
+                  Terapkan
+                </button>
+              </div>
+            </div>
+          </>
+        )}
       </section>
 
       {/* ================= RIWAYAT + GRAFIK ================= */}
@@ -1707,7 +1703,7 @@ export default function HomePage() {
           <div className="mb-4 flex items-center justify-between">
             <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
               <Database className="h-4 w-4 text-slate-600" />
-              Riwayat Upload Terbaru
+              Riwayat Upload
             </h3>
             <button
               type="button"
@@ -1757,9 +1753,6 @@ export default function HomePage() {
                       <p className="mt-2 text-sm font-bold text-slate-500">
                         Belum ada data upload
                       </p>
-                      <p className="mt-0.5 text-[11px] text-slate-400">
-                        Mulai dari Pusat Upload di atas.
-                      </p>
                     </td>
                   </tr>
                 )}
@@ -1790,11 +1783,6 @@ export default function HomePage() {
                       <span className="block truncate" title={h.filename ?? ""}>
                         {h.filename ?? "-"}
                       </span>
-                      {h.chunk_index != null && h.total_chunks != null && (
-                        <span className="mt-0.5 inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold text-slate-500">
-                          bagian {h.chunk_index + 1}/{h.total_chunks}
-                        </span>
-                      )}
                     </td>
                     <td className="px-4 py-2.5 text-right font-extrabold text-slate-700">
                       {h.row_count != null ? nf.format(h.row_count) : "-"}
@@ -1812,9 +1800,6 @@ export default function HomePage() {
             <BarChart3 className="h-4 w-4 text-emerald-600" />
             Sebaran Baris Data per Jenis File
           </h3>
-          <p className="mt-1 text-[11px] text-slate-400">
-            Agregat dari 100 upload terakhir
-          </p>
           {stats.totalBaris === 0 ? (
             <div className="flex h-64 flex-col items-center justify-center text-center">
               <BarChart3 className="h-10 w-10 text-slate-300" />
@@ -1863,268 +1848,6 @@ export default function HomePage() {
             </div>
           )}
         </div>
-      </section>
-
-      {/* ================= DATA EXPLORER — FILTER GAYA EXCEL ================= */}
-      <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-          <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-            <SlidersHorizontal className="h-4 w-4 text-sky-600" />
-            Data Explorer DPM — Filter Gaya Excel
-          </h3>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={refreshRows}
-              className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 transition hover:bg-slate-50"
-            >
-              <RefreshCw className={"h-3.5 w-3.5 " + (loadingRows ? "animate-spin" : "")} />
-              {loadingRows ? "Memuat…" : "Muat ulang"}
-            </button>
-            <button
-              type="button"
-              onClick={eksporCsv}
-              disabled={barisTersaring.length === 0}
-              className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
-            >
-              <Download className="h-3.5 w-3.5" />
-              Ekspor CSV
-            </button>
-          </div>
-        </div>
-        <p className="text-[11px] leading-relaxed text-slate-400">
-          Baris DPM dari upload terbaru (hingga 30 ribu baris). Klik ikon filter
-          pada judul kolom untuk memilih nilai seperti AutoFilter Excel —
-          hasil tersaring dan bisa diekspor ke CSV.
-        </p>
-
-        {rowsError && (
-          <div className="mt-3 flex gap-2 rounded-xl bg-amber-50 p-3 ring-1 ring-amber-200">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-            <p className="text-[11px] leading-relaxed text-amber-800">
-              Data explorer belum dapat dimuat: {rowsError}
-            </p>
-          </div>
-        )}
-
-        {/* chip filter aktif */}
-        {Object.keys(pilihan).length > 0 && (
-          <div className="mt-3 flex flex-wrap items-center gap-1.5">
-            {(Object.keys(pilihan) as ExpCol[]).map((c) => (
-              <span
-                key={c}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-2.5 py-1 text-[10px] font-bold text-white"
-              >
-                {EXP_LABEL[c]}: {(pilihan[c] ?? []).length} nilai
-                <button
-                  type="button"
-                  onClick={() => hapusFilterCol(c)}
-                  className="rounded-full bg-white/20 px-1 text-[11px] leading-none hover:bg-white/40"
-                  aria-label={`Hapus filter ${EXP_LABEL[c]}`}
-                >
-                  ×
-                </button>
-              </span>
-            ))}
-            <button
-              type="button"
-              onClick={resetFilter}
-              className="rounded-lg border border-slate-200 px-2.5 py-1 text-[10px] font-bold text-slate-600 transition hover:bg-slate-50"
-            >
-              Reset semua filter
-            </button>
-          </div>
-        )}
-
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-slate-500">
-          <span>
-            Menampilkan{" "}
-            <b className="text-slate-700">
-              {nf.format(Math.min(maxTampil, barisTersaring.length))}
-            </b>{" "}
-            dari <b className="text-slate-700">{nf.format(barisTersaring.length)}</b>{" "}
-            baris terfilter · total <b className="text-slate-700">{nf.format(rows.length)}</b> baris
-          </span>
-          {rowsDibatasi && (
-            <span className="text-amber-600">Dibatasi 30.000 baris terbaru</span>
-          )}
-        </div>
-
-        <div className="mt-2 overflow-x-auto rounded-xl border border-slate-200">
-          <table className="w-full min-w-[1250px] text-left text-xs">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
-                {EXP_COLS.map((c) => {
-                  const aktif = (pilihan[c] ?? []).length;
-                  return (
-                    <th key={c} className="px-3 py-2.5">
-                      <button
-                        type="button"
-                        onClick={(e) => bukaPanel(c, e)}
-                        className="inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 font-bold transition hover:bg-slate-200/70"
-                      >
-                        {EXP_LABEL[c]}
-                        {aktif > 0 && (
-                          <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[9px] font-extrabold text-white">
-                            {aktif}
-                          </span>
-                        )}
-                        <Filter
-                          className={"h-3 w-3 " + (aktif > 0 ? "text-emerald-600" : "text-slate-400")}
-                        />
-                      </button>
-                    </th>
-                  );
-                })}
-              </tr>
-            </thead>
-            <tbody>
-              {loadingRows && rows.length === 0 &&
-                [1, 2, 3, 4, 5].map((i) => (
-                  <tr key={i} className="border-b border-slate-100 last:border-0">
-                    {EXP_COLS.map((c) => (
-                      <td key={c} className="px-3 py-3">
-                        <div className="h-3 animate-pulse rounded bg-slate-100" />
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              {!loadingRows && rows.length === 0 && (
-                <tr>
-                  <td colSpan={EXP_COLS.length} className="px-4 py-10 text-center">
-                    <FileSpreadsheet className="mx-auto h-8 w-8 text-slate-300" />
-                    <p className="mt-2 text-sm font-bold text-slate-500">
-                      Belum ada baris DPM
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-slate-400">
-                      Menu ini aktif setelah file DPM diunggah.
-                    </p>
-                  </td>
-                </tr>
-              )}
-              {!loadingRows && rows.length > 0 && barisTersaring.length === 0 && (
-                <tr>
-                  <td colSpan={EXP_COLS.length} className="px-4 py-8 text-center text-xs font-semibold text-slate-400">
-                    Tidak ada baris yang cocok dengan filter — tekan “Reset semua filter”.
-                  </td>
-                </tr>
-              )}
-              {barisTersaring.slice(0, maxTampil).map((r, i) => (
-                <tr
-                  key={`${r._id}-${r.idpel}-${i}`}
-                  className="border-b border-slate-100 transition last:border-0 hover:bg-emerald-50/40"
-                >
-                  {EXP_COLS.map((c) => (
-                    <td
-                      key={c}
-                      className={
-                        "whitespace-nowrap px-3 py-2 " +
-                        (EXP_NUM.has(c)
-                          ? "text-right tabular-nums text-slate-700"
-                          : "text-slate-600")
-                      }
-                    >
-                      {c === "idpel" || c === "nopel" ? (
-                        <span className="font-mono">{expTampil(r, c)}</span>
-                      ) : (
-                        expTampil(r, c)
-                      )}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
-        {barisTersaring.length > maxTampil && (
-          <button
-            type="button"
-            onClick={() => setMaxTampil((m) => m + 200)}
-            className="mt-3 w-full rounded-xl border border-slate-200 py-2.5 text-xs font-bold text-slate-600 transition hover:bg-slate-50"
-          >
-            Tampilkan 200 baris lagi (sisa {nf.format(barisTersaring.length - maxTampil)})
-          </button>
-        )}
-
-        {/* panel filter (posisi tetap, gaya AutoFilter Excel) */}
-        {bukaCol && (
-          <>
-            <div className="fixed inset-0 z-40" onClick={() => setBukaCol(null)} />
-            <div
-              className="fixed z-50 w-60 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-2xl shadow-slate-900/25"
-              style={{ left: panelPos.x, top: panelPos.y }}
-            >
-              <p className="px-1 pb-1.5 text-[10px] font-extrabold uppercase tracking-wide text-slate-400">
-                Filter {EXP_LABEL[bukaCol]}
-              </p>
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                <input
-                  autoFocus
-                  value={cariCol}
-                  onChange={(e) => setCariCol(e.target.value)}
-                  placeholder="Cari nilai…"
-                  className="w-full rounded-lg border border-slate-200 py-1.5 pl-8 pr-2 text-xs text-slate-700 outline-none transition focus:border-slate-400"
-                />
-              </div>
-              <div className="mt-2 max-h-56 overflow-auto">
-                {listPanel.map((x) => {
-                  const terpilih = (pilihan[bukaCol] ?? []).includes(x.v);
-                  return (
-                    <label
-                      key={x.v || "(kosong)"}
-                      className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={terpilih}
-                        onChange={() => toggleNilai(bukaCol, x.v)}
-                        className="h-3.5 w-3.5 accent-emerald-600"
-                      />
-                      <span className="min-w-0 flex-1 truncate">
-                        {x.v === ""
-                          ? "(kosong)"
-                          : bukaCol === "blth"
-                          ? blthLabel(x.v)
-                          : EXP_NUM.has(bukaCol)
-                          ? nf.format(Number(x.v))
-                          : x.v}
-                      </span>
-                      <span className="text-[10px] text-slate-400">{nf.format(x.n)}</span>
-                    </label>
-                  );
-                })}
-                {listPanel.length === 0 && (
-                  <p className="px-2 py-3 text-center text-[11px] text-slate-400">
-                    Tidak ada nilai yang cocok
-                  </p>
-                )}
-                {(unik[bukaCol]?.length ?? 0) > EXP_MAX_UNIK && (
-                  <p className="px-2 py-1 text-[10px] leading-snug text-amber-600">
-                    Hanya {EXP_MAX_UNIK} nilai pertama ditampilkan — gunakan kotak pencarian.
-                  </p>
-                )}
-              </div>
-              <div className="mt-2 flex gap-1.5 border-t border-slate-100 pt-2">
-                <button
-                  type="button"
-                  onClick={() => hapusFilterCol(bukaCol)}
-                  className="flex-1 rounded-lg border border-slate-200 px-2 py-1.5 text-[10px] font-bold text-slate-600 transition hover:bg-slate-50"
-                >
-                  Kosongkan
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBukaCol(null)}
-                  className="flex-1 rounded-lg bg-slate-900 px-2 py-1.5 text-[10px] font-bold text-white transition hover:bg-slate-800"
-                >
-                  Terapkan
-                </button>
-              </div>
-            </div>
-          </>
-        )}
       </section>
 
       {/* animasi & efek css halaman ini */}

@@ -3,8 +3,6 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "CEK DPM · Evaluasi Billing — UP3 Banyuwangi",
-  description:
-    "Pusat upload Sorek/DPM & ceklis evaluasi billing rumus CEK DPM F2 — UP3 Banyuwangi (5 ULP).",
 };
 
 export default function RootLayout({
@@ -33,8 +31,6 @@ export default function RootLayout({
               </p>
               <p className="truncate text-[11px] font-medium text-slate-500">
                 UP3 Banyuwangi
-                <span className="mx-1 text-slate-300">|</span>
-                Upload &amp; Ceklis Evaluasi CEK DPM F2
               </p>
             </div>
 
@@ -64,13 +60,9 @@ export default function RootLayout({
 
         {/* ================= FOOTER ================= */}
         <footer className="border-t border-slate-200 bg-white">
-          <div className="mx-auto flex w-full max-w-[1800px] flex-col items-center gap-1.5 px-4 py-6 text-center">
-            <p className="text-xs font-semibold tracking-wide text-slate-700">
-              CEK DPM · Evaluasi Billing Pelanggan
-            </p>
-            <p className="text-[11px] text-slate-400">
-              UP3 Banyuwangi — Melayani 5 ULP: Banyuwangi Kota, Rogojampi,
-              Muncar, Genteng, Jajag · Aplikasi internal
+          <div className="mx-auto flex w-full max-w-[1800px] items-center justify-center px-4 py-4">
+            <p className="text-xs font-semibold tracking-wide text-slate-500">
+              CEK DPM · Evaluasi Billing — UP3 Banyuwangi
             </p>
           </div>
         </footer>

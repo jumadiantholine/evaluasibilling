@@ -248,6 +248,7 @@ export async function GET(req: NextRequest) {
         dpmIni: dpmBaris,
         dpmUnik: dpmMap.size,
         sorekLalu: sorekMap.size,
+        duplikat: Math.max(0, dpmBaris - dpmMap.size), // data ganda -> hanya satu dipakai
       },
       catatan: [
         "Rumus identik sheet EVALUASI file CEK DPM F2: KWH EMIN = DAYA×40/1000; KWH INI = MAX(KWH, KWH EMIN).",
