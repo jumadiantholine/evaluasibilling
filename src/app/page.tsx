@@ -34,9 +34,12 @@ import * as XLSX from "xlsx";
    - CEKLIS EVALUASI: rumus persis Excel CEK DPM F2 (DAYA LALU
      dari Sorek), data SEMUA ditampilkan (ganda pakai satu)
    - Angka ringkasan (BENAR/TERBALIK/PD/GAMET…) BISA DIKLIK →
-     tabel menampilkan detailnya
+     tabel menampilkan detailnya, termasuk NAIK/TURUN 500 KWH
    - Filter kolom CEK STAN LALU s.d. kolom paling kanan:
-     status = pilih BEBERAPA, angka = rentang min–max
+     status = pilih BEBERAPA, angka = rentang min–maks,
+     GAP + pilihan SELISIH SELAIN 0 (GAP ≠ 0)
+   - Urutan A-Z / Z-A per kolom: klik judul kolom atau
+     tombol A-Z / Z-A di panel filter
    - Judul kolom DIBEKUKAN (freeze) + kolom IDPEL dibekukan
    ============================================================ */
 
@@ -207,7 +210,9 @@ const CEK_LABEL: Partial<Record<keyof CeklisRow, string>> = Object.fromEntries(
 
 /* ---------- status ringkasan yang bisa DIKLIK → detail ---------- */
 
-type CekStatusKey = "BENAR" | "TERBALIK" | "PD" | "GAMET" | "GAMET0" | "VSINI" | "SOREK0";
+type CekStatusKey =
+  | "BENAR" | "TERBALIK" | "PD" | "GAMET" | "GAMET0" | "VSINI" | "SOREK0"
+  | "NAIK500" | "TURUN500";
 
 function cekCocokStatus(r: CeklisRow, f: CekStatusKey): boolean {
   switch (f) {
@@ -225,19 +230,23 @@ function cekCocokStatus(r: CeklisRow, f: CekStatusKey): boolean {
       return r.pecahanVsIni === "SALAH";
     case "SOREK0":
       return r.dayaLalu === null;
+    case "NAIK500":
+      return r.gap >= 500;
+    case "TURUN500":
+      return r.gap <= -500;
   }
 }
 
 /* ---------- filter kolom generik: nilai (vals) / rentang (range) ---------- */
 
-type ColF = { vals: string[]; min: string; max: string; kosong: boolean };
+type ColF = { vals: string[]; min: string; max: string; kosong: boolean; ne0: boolean };
 
 function kosongColF(): ColF {
-  return { vals: [], min: "", max: "", kosong: false };
+  return { vals: [], min: "", max: "", kosong: false, ne0: false };
 }
 
 function colFKosong(f: ColF): boolean {
-  return f.vals.length === 0 && f.min === "" && f.max === "" && !f.kosong;
+  return f.vals.length === 0 && f.min === "" && f.max === "" && !f.kosong && !f.ne0;
 }
 
 function cocokKolom(r: CeklisRow, colF: Partial<Record<keyof CeklisRow, ColF>>): boolean {
@@ -249,6 +258,8 @@ function cocokKolom(r: CeklisRow, colF: Partial<Record<keyof CeklisRow, ColF>>):
       if (v !== null && v !== undefined) return false;
       continue;
     }
+    /* SELISIH SELAIN 0 (khusus GAP): lewati baris yang nilainya 0 */
+    if (f.ne0 && (v === null || v === undefined || Number(v) === 0)) return false;
     if (f.min !== "" || f.max !== "") {
       if (v === null || v === undefined) return false;
       const n = Number(v);
@@ -258,6 +269,26 @@ function cocokKolom(r: CeklisRow, colF: Partial<Record<keyof CeklisRow, ColF>>):
     if (f.vals.length > 0 && !f.vals.includes(String(v ?? ""))) return false;
   }
   return true;
+}
+
+/* ---------- urutan tabel A-Z / Z-A ---------- */
+
+function nilaiBanding(
+  a: CeklisRow,
+  b: CeklisRow,
+  k: keyof CeklisRow,
+  dir: "asc" | "desc"
+): number {
+  const va: unknown = a[k];
+  const vb: unknown = b[k];
+  if (va == null && vb == null) return 0;
+  if (va == null) return 1; /* nilai kosong selalu di bawah */
+  if (vb == null) return -1;
+  if (typeof va === "number" && typeof vb === "number") {
+    return dir === "asc" ? va - vb : vb - va;
+  }
+  const r = String(va).localeCompare(String(vb), "id", { numeric: true });
+  return dir === "asc" ? r : -r;
 }
 
 /* ---------- upload anti-gagal: baca Excel di browser ---------- */
@@ -491,6 +522,7 @@ export default function HomePage() {
   const [cekBukaCol, setCekBukaCol] = useState<keyof CeklisRow | null>(null);
   const [cekPanelPos, setCekPanelPos] = useState({ x: 0, y: 0 });
   const [cekCariCol, setCekCariCol] = useState("");
+  const [cekSort, setCekSort] = useState<{ k: keyof CeklisRow; dir: "asc" | "desc" } | null>(null);
   const [cekMax, setCekMax] = useState(800);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const tabelRef = useRef<HTMLDivElement | null>(null);
@@ -755,6 +787,7 @@ export default function HomePage() {
         setCekColF({});
         setCekCari("");
         setCekBukaCol(null);
+        setCekSort(null);
         setCekDone(true);
         toast.success(
           `Ceklis tersusun — ${nf.format(json.rows?.length ?? 0)} baris dievaluasi`
@@ -814,6 +847,29 @@ export default function HomePage() {
     });
   }
 
+  /* SELISIH SELAIN 0 (GAP ≠ 0) */
+  function toggleNe0(k: keyof CeklisRow) {
+    setCekColF((p) => {
+      const cur = p[k] ?? kosongColF();
+      const baru: ColF = { ...cur, ne0: !cur.ne0 };
+      const q: Partial<Record<keyof CeklisRow, ColF>> = { ...p };
+      if (colFKosong(baru)) delete q[k];
+      else q[k] = baru;
+      return q;
+    });
+  }
+
+  /* urutan A-Z / Z-A: klik judul = berputar naik→turun→mati */
+  function putarSort(k: keyof CeklisRow) {
+    setCekSort((s) =>
+      s && s.k === k ? (s.dir === "asc" ? { k, dir: "desc" } : null) : { k, dir: "asc" }
+    );
+  }
+
+  function aturSortPanel(k: keyof CeklisRow, dir: "asc" | "desc") {
+    setCekSort((s) => (s && s.k === k && s.dir === dir ? null : { k, dir }));
+  }
+
   function toggleKosong(k: keyof CeklisRow) {
     setCekColF((p) => {
       const cur = p[k] ?? kosongColF();
@@ -838,6 +894,7 @@ export default function HomePage() {
     setCekColF({});
     setCekCari("");
     setCekBukaCol(null);
+    setCekSort(null);
   }
 
   function bukaCekPanel(k: keyof CeklisRow, e: React.MouseEvent<HTMLButtonElement>) {
@@ -863,6 +920,7 @@ export default function HomePage() {
     setCekFilters([]);
     setCekColF({});
     setCekCari("");
+    setCekSort(null);
   }
 
   async function hapusData(key: string, label: string) {
@@ -928,7 +986,7 @@ export default function HomePage() {
 
   const cekTampil = useMemo(() => {
     const q = cekCari.trim().toLowerCase();
-    return cekRows.filter((r) => {
+    const hasil = cekRows.filter((r) => {
       if (cekFilters.length > 0 && !cekFilters.some((f) => cekCocokStatus(r, f)))
         return false;
       if (!cocokKolom(r, cekColF)) return false;
@@ -939,7 +997,21 @@ export default function HomePage() {
         r.unitup.toLowerCase().includes(q)
       );
     });
-  }, [cekRows, cekFilters, cekColF, cekCari]);
+    if (cekSort) {
+      const { k, dir } = cekSort;
+      hasil.sort((a, b) => nilaiBanding(a, b, k, dir));
+    }
+    return hasil;
+  }, [cekRows, cekFilters, cekColF, cekCari, cekSort]);
+
+  /* hitungan menu NAIK / TURUN 500 KWH (GAP ≥ +500 / ≤ −500) */
+  const cekEkstra = useMemo(
+    () => ({
+      naik500: cekRows.filter((r) => r.gap >= 500).length,
+      turun500: cekRows.filter((r) => r.gap <= -500).length,
+    }),
+    [cekRows]
+  );
 
   const cekListPanel = useMemo(() => {
     if (!cekBukaCol) return [];
@@ -949,10 +1021,10 @@ export default function HomePage() {
     return hasil.slice(0, 400);
   }, [cekBukaCol, cekUnik, cekCariCol]);
 
-  /* reset jumlah tampil saat data / filter berubah */
+  /* reset jumlah tampil saat data / filter / urutan berubah */
   useEffect(() => {
     setCekMax(800);
-  }, [cekRows, cekFilters, cekColF, cekCari]);
+  }, [cekRows, cekFilters, cekColF, cekCari, cekSort]);
 
   /* muat semua baris secara otomatis saat digulir */
   useEffect(() => {
@@ -1080,13 +1152,15 @@ export default function HomePage() {
   const jumlahFilterAktif =
     cekFilters.length +
     Object.keys(cekColF).length +
-    (cekCari.trim() !== "" ? 1 : 0);
+    (cekCari.trim() !== "" ? 1 : 0) +
+    (cekSort ? 1 : 0);
 
   /* deskripsi chip filter kolom aktif */
   function chipTeks(f: ColF): string {
     if (f.vals.length > 0) return `${f.vals.length} nilai`;
     const bagian: string[] = [];
     if (f.kosong) bagian.push("kosong");
+    if (f.ne0) bagian.push("≠ 0");
     if (f.min !== "") bagian.push(`≥ ${f.min}`);
     if (f.max !== "") bagian.push(`≤ ${f.max}`);
     return bagian.join(" ") || "aktif";
@@ -1100,6 +1174,8 @@ export default function HomePage() {
     { key: "GAMET", label: "GAMET", n: cekRing.gamet, kelas: "bg-amber-100 text-amber-700 hover:bg-amber-200" },
     { key: "GAMET0", label: "STAN PASANG ≠ 0", n: cekRing.gametSalah, kelas: "bg-red-100 text-red-700 hover:bg-red-200" },
     { key: "VSINI", label: "PECAHAN VS INI", n: cekRing.vsIniSalah, kelas: "bg-red-100 text-red-700 hover:bg-red-200" },
+    { key: "NAIK500", label: "NAIK 500 KWH", n: cekEkstra.naik500, kelas: "bg-teal-100 text-teal-700 hover:bg-teal-200" },
+    { key: "TURUN500", label: "TURUN 500 KWH", n: cekEkstra.turun500, kelas: "bg-indigo-100 text-indigo-700 hover:bg-indigo-200" },
     { key: "SOREK0", label: "TANPA SOREK", n: cekRing.tanpaSorek, kelas: "bg-slate-100 text-slate-600 hover:bg-slate-200" },
   ];
 
@@ -1543,6 +1619,19 @@ export default function HomePage() {
                     </button>
                   </span>
                 )}
+                {cekSort && (
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-2.5 py-1 text-[10px] font-bold text-white">
+                    {CEK_LABEL[cekSort.k]}: {cekSort.dir === "asc" ? "A-Z" : "Z-A"}
+                    <button
+                      type="button"
+                      onClick={() => setCekSort(null)}
+                      className="rounded-full bg-white/20 px-1 text-[11px] leading-none hover:bg-white/40"
+                      aria-label="Hapus urutan"
+                    >
+                      ×
+                    </button>
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={resetCekFilter}
@@ -1567,10 +1656,11 @@ export default function HomePage() {
                       const aktifN = f
                         ? f.vals.length > 0
                           ? f.vals.length
-                          : f.min !== "" || f.max !== "" || f.kosong
+                          : f.min !== "" || f.max !== "" || f.kosong || f.ne0
                           ? 1
                           : 0
                         : 0;
+                      const urut = cekSort && cekSort.k === c.k ? cekSort.dir : null;
                       return (
                         <th
                           key={c.k}
@@ -1580,28 +1670,47 @@ export default function HomePage() {
                             (c.t === "num" || c.t === "pct" ? "text-right" : "text-left")
                           }
                         >
-                          {c.f ? (
+                          <div
+                            className={
+                              "flex items-center gap-1 " +
+                              (c.t === "num" || c.t === "pct" ? "justify-end" : "justify-start")
+                            }
+                          >
+                            {/* klik judul = urutkan A-Z / Z-A */}
                             <button
                               type="button"
-                              onClick={(e) => bukaCekPanel(c.k, e)}
-                              className="inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 transition hover:bg-red-500"
-                              title={`Filter ${c.label}`}
+                              onClick={() => putarSort(c.k)}
+                              title="Urutkan A-Z / Z-A (klik berulang untuk mengubah arah)"
+                              className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 transition hover:bg-red-500"
                             >
                               {c.label}
-                              {aktifN > 0 && (
-                                <span className="rounded-full bg-white px-1.5 py-0.5 text-[9px] font-extrabold text-red-700">
-                                  {aktifN}
+                              {urut && (
+                                <span className="text-[8px] font-extrabold leading-none">
+                                  {urut === "asc" ? "▲" : "▼"}
                                 </span>
                               )}
-                              <Filter
-                                className={
-                                  "h-3 w-3 " + (aktifN > 0 ? "text-white" : "text-red-200")
-                                }
-                              />
                             </button>
-                          ) : (
-                            c.label
-                          )}
+                            {/* ikon = panel filter */}
+                            {c.f ? (
+                              <button
+                                type="button"
+                                onClick={(e) => bukaCekPanel(c.k, e)}
+                                title={`Filter ${c.label}`}
+                                className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 transition hover:bg-red-500"
+                              >
+                                <Filter
+                                  className={
+                                    "h-3 w-3 " + (aktifN > 0 ? "text-white" : "text-red-200")
+                                  }
+                                />
+                                {aktifN > 0 && (
+                                  <span className="rounded-full bg-white px-1.5 py-0.5 text-[9px] font-extrabold text-red-700">
+                                    {aktifN}
+                                  </span>
+                                )}
+                              </button>
+                            ) : null}
+                          </div>
                         </th>
                       );
                     })}
@@ -1759,6 +1868,47 @@ export default function HomePage() {
                   </label>
                 </>
               )}
+
+              {/* GAP: pilihan SELISIH SELAIN 0 (GAP ≠ 0) */}
+              {cekBukaCol === "gap" && (
+                <label className="mt-2 flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={cekColF[cekBukaCol]?.ne0 ?? false}
+                    onChange={() => toggleNe0(cekBukaCol)}
+                    className="h-3.5 w-3.5 accent-red-600"
+                  />
+                  SELISIH SELAIN 0 (GAP ≠ 0)
+                </label>
+              )}
+
+              {/* urutan A-Z / Z-A */}
+              <div className="mt-2 border-t border-slate-100 pt-2">
+                <p className="px-1 text-[9px] font-extrabold uppercase tracking-wide text-slate-400">
+                  Urutkan tabel
+                </p>
+                <div className="mt-1 grid grid-cols-2 gap-1.5">
+                  {(["asc", "desc"] as const).map((dir) => {
+                    const aktif =
+                      cekSort != null && cekSort.k === cekBukaCol && cekSort.dir === dir;
+                    return (
+                      <button
+                        key={dir}
+                        type="button"
+                        onClick={() => aturSortPanel(cekBukaCol, dir)}
+                        className={
+                          "rounded-lg border px-2 py-1.5 text-[10px] font-extrabold transition " +
+                          (aktif
+                            ? "border-slate-900 bg-slate-900 text-white"
+                            : "border-slate-200 text-slate-600 hover:bg-slate-50")
+                        }
+                      >
+                        {dir === "asc" ? "A-Z" : "Z-A"}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
               <div className="mt-2 flex gap-1.5 border-t border-slate-100 pt-2">
                 <button

@@ -26,7 +26,9 @@ export const maxDuration = 60;
    GAP EMIN            = KWH INI - KWH EMIN
    PD BONGKAR PASANG   = STAN PASANG - STAN CABUT
    STAN PASANG GAMET ≠0= IF(STAN PASANG > 0, "SALAH", "BENAR")
-   PECAHAN VS INI      = IF(STAN INI < STAN PASANG, "SALAH", "BENAR")
+   PECAHAN VS INI      = SALAH bila STAN CABUT < STAN LALU ATAU
+                         STAN INI < STAN PASANG; selain itu BENAR
+                         (baris tanpa stan cabut tidak diuji aturan 1)
 
    Sumber data:
    - DPM INI : tabel dpm_uploads (jenis DPM, blth = periode INI)
@@ -223,7 +225,16 @@ export async function GET(req: NextRequest) {
         gapEmin: kwhIni - kwhEmin, // AA: =O-N
         pdBongkar: stanPasang - stanCabut, // AB: =K-J
         stanGamet: stanPasang > 0 ? "SALAH" : "BENAR", // AC
-        pecahanVsIni: stanIni < stanPasang ? "SALAH" : "BENAR", // AD
+        // AD — PECAHAN VS INI:
+        //   1. STAN CABUT < STAN LALU  -> SALAH
+        //   2. STAN INI  < STAN PASANG -> SALAH
+        // Aturan 1 hanya diuji bila ada stan cabut / baris rekening pecahan;
+        // baris normal (cabut = 0) tidak ikut diuji agar tidak semua tertandai SALAH.
+        pecahanVsIni:
+          ((stanCabut > 0 || dlpd === "J REKENING PECAHAN") && stanCabut < stanLalu) ||
+          stanIni < stanPasang
+            ? "SALAH"
+            : "BENAR", // AD
       });
     }
 
@@ -255,7 +266,8 @@ export async function GET(req: NextRequest) {
         "CEK STAN LALU INI = BENAR bila STAN INI ≥ STAN LALU, selain itu TERBALIK.",
         "DAYA LALU & KWH LALU dari SOREK periode LALU (VLOOKUP IDPEL); bila tidak ditemukan, KWH LALU = 0.",
         "CEK PECAHAN: DLPD 'J REKENING PECAHAN' → STAN PASANG = STAN CABUT = PD, selisih = GAMET.",
-        "STAN PASANG GAMET TIDAK 0: SALAH bila STAN PASANG > 0. PECAHAN VS INI: SALAH bila STAN INI < STAN PASANG.",
+        "STAN PASANG GAMET TIDAK 0: SALAH bila STAN PASANG > 0.",
+        "PECAHAN VS INI: SALAH bila STAN CABUT < STAN LALU atau STAN INI < STAN PASANG (baris tanpa stan cabut tidak diuji).",
       ],
     });
   } catch (e) {
