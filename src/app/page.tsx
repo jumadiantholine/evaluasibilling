@@ -344,7 +344,7 @@ function nilaiBanding(
 
 /* ---------- upload anti-gagal: baca Excel di browser ---------- */
 
-const ALIAS: Record<string, string> = { BTH: "BLTH", TARIP: "TARIF" };
+const ALIAS: Record<string, string> = { BTH: "BLTH", TARIP: "TARIF", THBLREK: "BLTH" };
 
 function norm(v: unknown): string {
   return String(v ?? "").trim().toUpperCase();
@@ -496,7 +496,7 @@ function StatChip({
   accent: string;
 }) {
   return (
-    <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+    <div className="flex items-center gap-3 rounded-2xl border border-slate-200/80 bg-white px-4 py-3 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md">
       <span className={"flex h-8 w-8 shrink-0 items-center justify-center rounded-lg " + accent}>
         <Icon className="h-4 w-4" />
       </span>
@@ -1275,247 +1275,45 @@ export default function HomePage() {
 
   return (
     <div className="pb-16">
-      {/* ================= BILAH ATAS (minimalis) ================= */}
-      <header className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-900 px-4 py-3 text-white shadow-lg shadow-slate-900/20">
-        <div className="flex items-center gap-2.5">
-          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-white/10 ring-1 ring-white/15">
-            <Zap className="h-3.5 w-3.5 text-emerald-300" />
+      {/* ================= JUDUL (tengah, premium) ================= */}
+      <header className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-slate-900 via-red-950 to-slate-900 px-4 py-6 text-center text-white shadow-xl shadow-red-900/20">
+        {/* kilau dekoratif */}
+        <div className="pointer-events-none absolute -top-24 left-1/2 h-48 w-[30rem] -translate-x-1/2 rounded-full bg-red-500/25 blur-3xl" />
+        <div className="pointer-events-none absolute -bottom-28 -left-10 h-44 w-72 rounded-full bg-sky-500/15 blur-3xl" />
+        <div className="pointer-events-none absolute -right-10 -top-20 h-40 w-64 rounded-full bg-amber-400/10 blur-3xl" />
+        <div className="relative flex flex-col items-center gap-2">
+          <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-red-500 to-red-700 shadow-lg shadow-red-900/40 ring-1 ring-white/20">
+            <Zap className="h-6 w-6 text-white" />
           </span>
-          <h1 className="text-base font-extrabold tracking-tight">Evaluasi Billing</h1>
-          <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ring-1 ring-white/15">
-            UP3 Banyuwangi
+          <h1 className="text-2xl font-black tracking-tight sm:text-3xl">
+            EVALUASI BILLING
+          </h1>
+          <span className="rounded-full bg-white/10 px-3.5 py-1 text-[10px] font-bold uppercase tracking-[0.25em] text-emerald-300 ring-1 ring-white/15">
+            UP3 BANYUWANGI
+          </span>
+          <span className="mt-1 flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
+            <Clock className="h-3.5 w-3.5 text-sky-300" />
+            {now ? `${waktuFmt.format(now)} WIB` : "—"}
           </span>
         </div>
-        <span className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
-          <Clock className="h-3.5 w-3.5 text-sky-300" />
-          {now ? `${waktuFmt.format(now)} WIB` : "—"}
-        </span>
       </header>
 
-      {/* ================= UPLOAD (minimalis, satu baris) ================= */}
-      <section className="mt-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div className="flex flex-wrap items-center gap-2">
-          {/* BLTH */}
-          <div className="relative w-44">
-            <CalendarDays className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <select
-              value={blth}
-              disabled={locked}
-              onChange={(e) => setBlth(e.target.value)}
-              className="w-full appearance-none rounded-xl border-2 border-slate-200 bg-slate-50 py-2.5 pl-9 pr-8 text-xs font-bold text-slate-800 outline-none transition focus:border-slate-500 focus:bg-white disabled:cursor-not-allowed"
-            >
-              {months.map((m) => (
-                <option key={m.value} value={m.value}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          </div>
-
-          {/* area file: klik / tarik */}
-          <div
-            role="button"
-            tabIndex={0}
-            onClick={() => !locked && fileInputRef.current?.click()}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !locked) fileInputRef.current?.click();
-            }}
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragging(true);
-            }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragging(false);
-              pickFile(e.dataTransfer.files?.[0] ?? null);
-            }}
-            className={
-              "flex h-[42px] min-w-[240px] flex-1 cursor-pointer items-center gap-2 rounded-xl border-2 border-dashed px-3 text-xs font-bold transition " +
-              (dragging
-                ? "border-emerald-500 bg-emerald-50/60 text-emerald-700"
-                : file
-                ? "border-emerald-300 bg-emerald-50/40 text-slate-700"
-                : "border-slate-300 bg-slate-50/60 text-slate-500 hover:border-slate-400")
-            }
-          >
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".xlsx,.xls"
-              className="hidden"
-              onChange={(e) => pickFile(e.target.files?.[0] ?? null)}
-            />
-            {file ? (
-              <>
-                <FileSpreadsheet className="h-4 w-4 shrink-0 text-emerald-600" />
-                <span className="min-w-0 flex-1 truncate">{file.name}</span>
-                <span className="shrink-0 text-[10px] font-semibold text-slate-400">
-                  {fmtSize(file.size)}
-                </span>
-                <button
-                  type="button"
-                  disabled={locked}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    pickFile(null);
-                  }}
-                  className="rounded-lg p-1 text-slate-400 transition hover:bg-red-50 hover:text-red-500 disabled:opacity-40"
-                  aria-label="Hapus pilihan file"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </>
-            ) : (
-              <>
-                <UploadCloud className="h-4 w-4 shrink-0" />
-                <span>Tarik file Excel ke sini / klik memilih (Sorek / DPM otomatis)</span>
-              </>
-            )}
-          </div>
-
-          {/* tombol unggah */}
-          <button
-            type="button"
-            onClick={doUpload}
-            disabled={!siap || !file || locked}
-            className="flex h-[42px] items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-500 px-5 text-xs font-extrabold text-white shadow-lg shadow-emerald-600/25 transition hover:from-emerald-700 hover:to-teal-600 disabled:cursor-not-allowed disabled:from-slate-300 disabled:to-slate-300 disabled:shadow-none"
-          >
-            {locked ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                {pct}%
-              </>
-            ) : (
-              <>
-                <UploadCloud className="h-4 w-4" />
-                Unggah
-              </>
-            )}
-          </button>
-
-          {/* template */}
-          <a
-            href="/templates/template-sorek.xlsx"
-            download
-            className="flex h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 px-3 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50"
-          >
-            <FileDown className="h-3.5 w-3.5 text-emerald-600" />
-            Template Sorek
-          </a>
-        </div>
-
-        {/* progres */}
-        {phase === "uploading" && (
-          <div className="mt-3">
-            <div className="flex items-center justify-between text-[10px] font-bold">
-              <span className="text-slate-500">{upLabel}</span>
-              <span className="text-emerald-700">{pct < 100 ? `${pct}%` : "sebentar…"}</span>
-            </div>
-            <div className="p-track mt-1.5">
-              {pct < 100 ? (
-                <div className="p-fill" style={{ width: `${pct}%` }} />
-              ) : (
-                <div className="p-shim" />
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* hasil sukses: ringkas satu baris per sheet */}
-        {phase === "done" && result?.ok && (
-          <div className="mt-3 rounded-xl bg-emerald-50 px-3 py-2.5 ring-1 ring-emerald-200">
-            <p className="flex items-center gap-2 text-xs font-extrabold text-emerald-800">
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-              Tersimpan — {(result.sheets ?? []).length} sheet ·{" "}
-              {nf.format((result.sheets ?? []).reduce((a, s) => a + s.rowCount, 0))} baris ·{" "}
-              {(durasi / 1000).toFixed(1)} dtk
-            </p>
-            <div className="mt-1 space-y-0.5">
-              {(result.sheets ?? []).map((s, i) => (
-                <p key={i} className="text-[10px] font-semibold text-emerald-700">
-                  {s.jenis} · sheet &ldquo;{s.sheet}&rdquo; · BLTH {blthLabel(s.blth)} ·{" "}
-                  {nf.format(s.rowCount)} baris
-                  {s.issues.length > 0 ? ` · ${s.issues.length} catatan` : ""}
-                </p>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* hasil gagal */}
-        {phase === "error" && result && (
-          <div className="mt-3 flex items-center gap-2 rounded-xl bg-red-50 px-3 py-2.5 ring-1 ring-red-200">
-            <XCircle className="h-4 w-4 shrink-0 text-red-600" />
-            <p className="text-[11px] font-bold text-red-700">{result.error}</p>
-          </div>
-        )}
-      </section>
-
-      {/* ================= STATISTIK (chip ringkas) ================= */}
-      <section className="mt-4 grid grid-cols-2 gap-3 xl:grid-cols-4">
-        <StatChip
-          icon={CheckCircle2}
-          label="Periode Sorek"
-          value={<CountUp value={sorekRekap.length} />}
-          accent="bg-emerald-100 text-emerald-700"
-        />
-        <StatChip
-          icon={Users}
-          label="Pelanggan Sorek"
-          value={<CountUp value={sorekStatus.totalPlg} />}
-          accent="bg-sky-100 text-sky-700"
-        />
-        <StatChip
-          icon={Database}
-          label="Baris DPM"
-          value={<CountUp value={dpmBaris} />}
-          accent="bg-slate-900 text-white"
-        />
-        <StatChip
-          icon={Zap}
-          label="Upload Tersimpan"
-          value={<CountUp value={stats.totalUpload} />}
-          accent="bg-amber-100 text-amber-700"
-        />
-      </section>
-
-      {/* ================= REKAP SOREK (chip) ================= */}
-      <section className="mt-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <h3 className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wide text-slate-500">
-          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-          Rekap Sorek
-        </h3>
-        {sorekRekap.length === 0 ? (
-          <p className="mt-2 text-[11px] font-bold text-slate-400">Sorek belum diunggah</p>
-        ) : (
-          <div className="mt-2 flex flex-wrap gap-2">
-            {sorekRekap
-              .slice()
-              .sort((a, b) => b.blth.localeCompare(a.blth))
-              .map((r) => (
-                <div
-                  key={r.blth}
-                  className="flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-1.5 ring-1 ring-emerald-200"
-                >
-                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                  <p className="text-[11px] font-extrabold text-emerald-900">
-                    {blthLabel(r.blth)} · {nf.format(r.baris)} pelanggan
-                  </p>
-                </div>
-              ))}
-          </div>
-        )}
-      </section>
-
       {/* ================= CEKLIS EVALUASI ================= */}
-      <section className="mt-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      <section className="mt-4 rounded-2xl border border-slate-200/80 bg-white/90 p-4 shadow-sm shadow-slate-900/5 backdrop-blur sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-            <Sigma className="h-4 w-4 text-red-600" />
-            Ceklis Evaluasi
-          </h3>
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-red-100 text-red-600 ring-1 ring-red-200">
+              <Sigma className="h-4 w-4" />
+            </span>
+            <div className="leading-tight">
+              <h3 className="text-sm font-extrabold tracking-tight text-slate-900">
+                Ceklis Evaluasi
+              </h3>
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                Rumus CEK DPM F2 · Sorek lalu vs DPM ini
+              </p>
+            </div>
+          </div>
         </div>
 
         {/* kontrol: periode + susun */}
@@ -2052,13 +1850,79 @@ export default function HomePage() {
         )}
       </section>
 
+      {/* ================= STATISTIK (chip ringkas) ================= */}
+      <section className="mt-4 grid grid-cols-2 gap-3 xl:grid-cols-4">
+        <StatChip
+          icon={CheckCircle2}
+          label="Periode Sorek"
+          value={<CountUp value={sorekRekap.length} />}
+          accent="bg-emerald-100 text-emerald-700"
+        />
+        <StatChip
+          icon={Users}
+          label="Pelanggan Sorek"
+          value={<CountUp value={sorekStatus.totalPlg} />}
+          accent="bg-sky-100 text-sky-700"
+        />
+        <StatChip
+          icon={Database}
+          label="Baris DPM"
+          value={<CountUp value={dpmBaris} />}
+          accent="bg-slate-900 text-white"
+        />
+        <StatChip
+          icon={Zap}
+          label="Upload Tersimpan"
+          value={<CountUp value={stats.totalUpload} />}
+          accent="bg-amber-100 text-amber-700"
+        />
+      </section>
+
+      {/* ================= REKAP SOREK (chip) ================= */}
+      <section className="mt-4 rounded-2xl border border-slate-200/80 bg-white/90 p-4 shadow-sm shadow-slate-900/5 backdrop-blur sm:p-5">
+        <h3 className="flex items-center gap-2.5">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-100 text-emerald-600 ring-1 ring-emerald-200">
+            <CheckCircle2 className="h-4 w-4" />
+          </span>
+          <div className="leading-tight">
+            <p className="text-sm font-extrabold tracking-tight text-slate-900">Rekap Sorek</p>
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Sumber DAYA LALU & KWH LALU</p>
+          </div>
+        </h3>
+        {sorekRekap.length === 0 ? (
+          <p className="mt-2 text-[11px] font-bold text-slate-400">Sorek belum diunggah</p>
+        ) : (
+          <div className="mt-2 flex flex-wrap gap-2">
+            {sorekRekap
+              .slice()
+              .sort((a, b) => b.blth.localeCompare(a.blth))
+              .map((r) => (
+                <div
+                  key={r.blth}
+                  className="flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-1.5 ring-1 ring-emerald-200"
+                >
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                  <p className="text-[11px] font-extrabold text-emerald-900">
+                    {blthLabel(r.blth)} · {nf.format(r.baris)} pelanggan
+                  </p>
+                </div>
+              ))}
+          </div>
+        )}
+      </section>
+
       {/* ================= RIWAYAT UPLOAD (ringkas + hapus) ================= */}
-      <section className="mt-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      <section className="mt-4 rounded-2xl border border-slate-200/80 bg-white/90 p-4 shadow-sm shadow-slate-900/5 backdrop-blur sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-            <Database className="h-4 w-4 text-slate-600" />
-            Riwayat Upload
-          </h3>
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-800 text-white">
+              <Database className="h-4 w-4" />
+            </span>
+            <div className="leading-tight">
+              <h3 className="text-sm font-extrabold tracking-tight text-slate-900">Riwayat Upload</h3>
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Data tersimpan di server</p>
+            </div>
+          </div>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
@@ -2187,6 +2051,175 @@ export default function HomePage() {
               ? "Tampilkan lebih sedikit"
               : `Tampilkan semua (${riwayatGrup.length})`}
           </button>
+        )}
+      </section>
+
+      {/* ================= UPLOAD (minimalis, satu baris) ================= */}
+      <section className="mt-4 rounded-2xl border border-slate-200/80 bg-white/90 p-4 shadow-sm shadow-slate-900/5 backdrop-blur sm:p-5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="mr-1 flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-sky-500 text-white shadow-md shadow-blue-600/25">
+            <UploadCloud className="h-4 w-4" />
+          </span>
+          <div className="mr-2 leading-tight">
+            <p className="text-sm font-extrabold tracking-tight text-slate-900">Unggah Data</p>
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Sorek / DPM — jenis dikenali otomatis</p>
+          </div>
+
+          {/* BLTH */}
+          <div className="relative w-44">
+            <CalendarDays className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <select
+              value={blth}
+              disabled={locked}
+              onChange={(e) => setBlth(e.target.value)}
+              className="w-full appearance-none rounded-xl border-2 border-slate-200 bg-slate-50 py-2.5 pl-9 pr-8 text-xs font-bold text-slate-800 outline-none transition focus:border-slate-500 focus:bg-white disabled:cursor-not-allowed"
+            >
+              {months.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          </div>
+
+          {/* area file: klik / tarik */}
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => !locked && fileInputRef.current?.click()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !locked) fileInputRef.current?.click();
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              pickFile(e.dataTransfer.files?.[0] ?? null);
+            }}
+            className={
+              "flex h-[42px] min-w-[240px] flex-1 cursor-pointer items-center gap-2 rounded-xl border-2 border-dashed px-3 text-xs font-bold transition " +
+              (dragging
+                ? "border-emerald-500 bg-emerald-50/60 text-emerald-700"
+                : file
+                ? "border-emerald-300 bg-emerald-50/40 text-slate-700"
+                : "border-slate-300 bg-slate-50/60 text-slate-500 hover:border-slate-400")
+            }
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".xlsx,.xls"
+              className="hidden"
+              onChange={(e) => pickFile(e.target.files?.[0] ?? null)}
+            />
+            {file ? (
+              <>
+                <FileSpreadsheet className="h-4 w-4 shrink-0 text-emerald-600" />
+                <span className="min-w-0 flex-1 truncate">{file.name}</span>
+                <span className="shrink-0 text-[10px] font-semibold text-slate-400">
+                  {fmtSize(file.size)}
+                </span>
+                <button
+                  type="button"
+                  disabled={locked}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    pickFile(null);
+                  }}
+                  className="rounded-lg p-1 text-slate-400 transition hover:bg-red-50 hover:text-red-500 disabled:opacity-40"
+                  aria-label="Hapus pilihan file"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </>
+            ) : (
+              <>
+                <UploadCloud className="h-4 w-4 shrink-0" />
+                <span>Tarik file Excel ke sini / klik memilih (Sorek / DPM otomatis)</span>
+              </>
+            )}
+          </div>
+
+          {/* tombol unggah */}
+          <button
+            type="button"
+            onClick={doUpload}
+            disabled={!siap || !file || locked}
+            className="flex h-[42px] items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-500 px-5 text-xs font-extrabold text-white shadow-lg shadow-emerald-600/25 transition hover:from-emerald-700 hover:to-teal-600 disabled:cursor-not-allowed disabled:from-slate-300 disabled:to-slate-300 disabled:shadow-none"
+          >
+            {locked ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                {pct}%
+              </>
+            ) : (
+              <>
+                <UploadCloud className="h-4 w-4" />
+                Unggah
+              </>
+            )}
+          </button>
+
+          {/* template */}
+          <a
+            href="/templates/template-sorek.xlsx"
+            download
+            className="flex h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 px-3 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50"
+          >
+            <FileDown className="h-3.5 w-3.5 text-emerald-600" />
+            Template Sorek
+          </a>
+        </div>
+
+        {/* progres */}
+        {phase === "uploading" && (
+          <div className="mt-3">
+            <div className="flex items-center justify-between text-[10px] font-bold">
+              <span className="text-slate-500">{upLabel}</span>
+              <span className="text-emerald-700">{pct < 100 ? `${pct}%` : "sebentar…"}</span>
+            </div>
+            <div className="p-track mt-1.5">
+              {pct < 100 ? (
+                <div className="p-fill" style={{ width: `${pct}%` }} />
+              ) : (
+                <div className="p-shim" />
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* hasil sukses: ringkas satu baris per sheet */}
+        {phase === "done" && result?.ok && (
+          <div className="mt-3 rounded-xl bg-emerald-50 px-3 py-2.5 ring-1 ring-emerald-200">
+            <p className="flex items-center gap-2 text-xs font-extrabold text-emerald-800">
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              Tersimpan — {(result.sheets ?? []).length} sheet ·{" "}
+              {nf.format((result.sheets ?? []).reduce((a, s) => a + s.rowCount, 0))} baris ·{" "}
+              {(durasi / 1000).toFixed(1)} dtk
+            </p>
+            <div className="mt-1 space-y-0.5">
+              {(result.sheets ?? []).map((s, i) => (
+                <p key={i} className="text-[10px] font-semibold text-emerald-700">
+                  {s.jenis} · sheet &ldquo;{s.sheet}&rdquo; · BLTH {blthLabel(s.blth)} ·{" "}
+                  {nf.format(s.rowCount)} baris
+                  {s.issues.length > 0 ? ` · ${s.issues.length} catatan` : ""}
+                </p>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* hasil gagal */}
+        {phase === "error" && result && (
+          <div className="mt-3 flex items-center gap-2 rounded-xl bg-red-50 px-3 py-2.5 ring-1 ring-red-200">
+            <XCircle className="h-4 w-4 shrink-0 text-red-600" />
+            <p className="text-[11px] font-bold text-red-700">{result.error}</p>
+          </div>
         )}
       </section>
 

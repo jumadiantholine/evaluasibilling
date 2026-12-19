@@ -32,6 +32,13 @@ export const maxDuration = 60;
 
    Sumber data:
    - DPM INI : tabel dpm_uploads (jenis DPM, blth = periode INI)
+     Mendukung 2 format DPM:
+     · lama (rek NOP AMR): STAN LALU=SLALWBP, CABUT=LWBPCABUT,
+       PASANG=LWBPPASANG, INI=SAHLWBP, KWH=LWBPPAKAI, ada DLPD/DLPD_LM
+     · baru (Monitoring DPM Detail): CABUT=SAHLWBP_CABUT,
+       PASANG=SLALWBP_PASANG, KWH=PEMKWH; tanpa kolom DLPD →
+       diturunkan: cabut/pasang > 0 = J REKENING PECAHAN,
+       stan ini < stan lalu = L STAND METER MUNDUR
    - SOREK   : tabel sorek_rows (blth = periode LALU) via RPC
                sorek_lookup(blth, idpels[]) per kelompok 500 IDPEL
    ============================================================ */
@@ -169,12 +176,22 @@ export async function GET(req: NextRequest) {
     /* ---------- 3. hitung rumus EVALUASI per baris DPM ---------- */
     const rows: CeklisRow[] = [];
     for (const [idpel, r] of dpmMap) {
+      /* kolom sesuai posisi file DPM — format lama (rek NOP AMR) maupun
+         format baru (Monitoring DPM Detail) */
       const daya = num(r["DAYA"]);
-      const kwh = num(r["LWBPPAKAI"]);
+      const kwh = num(r["LWBPPAKAI"] || r["PEMKWH"]); // lama: LWBPPAKAI, baru: PEMKWH
       const stanLalu = num(r["SLALWBP"]);
-      const stanCabut = num(r["LWBPCABUT"]);
-      const stanPasang = num(r["LWBPPASANG"]);
+      const stanCabut = num(r["LWBPCABUT"] || r["SAHLWBP_CABUT"]); // lama / baru
+      const stanPasang = num(r["LWBPPASANG"] || r["SLALWBP_PASANG"]); // lama / baru
       const stanIni = num(r["SAHLWBP"]);
+
+      /* DLPD: file lama punya kolomnya; format baru diturunkan dari data */
+      let dlpd = txt(r["DLPD"]);
+      if (!dlpd) {
+        if (stanCabut > 0 || stanPasang > 0) dlpd = "J REKENING PECAHAN";
+        else if (stanIni > 0 && stanIni < stanLalu) dlpd = "L STAND METER MUNDUR";
+      }
+      const dlpdLm = txt(r["DLPD_LM"]);
 
       const kwhEmin = (daya * 40) / 1000; // N: =G*40/1000
       const kwhIni = Math.max(kwh, kwhEmin); // O: =MAX(M:N)
@@ -189,8 +206,6 @@ export async function GET(req: NextRequest) {
       const gap = kwhIni - kwhLalu; // X: =O-T
       const prosentase = kwhLalu !== 0 ? gap / kwhLalu : 0; // Y: IFERROR(X/T,0)
 
-      const dlpd = txt(r["DLPD"]);
-      const dlpdLm = txt(r["DLPD_LM"]);
       const cekPecahan =
         dlpd === "J REKENING PECAHAN"
           ? stanPasang === stanCabut

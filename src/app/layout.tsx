@@ -14,39 +14,36 @@ export default function RootLayout({
         {/* Kilau lembut di bagian atas halaman */}
         <div className="pointer-events-none fixed inset-x-0 top-0 -z-10 h-72 bg-gradient-to-b from-blue-100/80 via-slate-50 to-transparent" />
 
-        {/* ================= NAVBAR ================= */}
-        <header className="sticky top-0 z-40 bg-white/85 shadow-sm backdrop-blur-md">
-          <div className="mx-auto flex w-full max-w-[1800px] items-center gap-3 px-4 py-3 sm:gap-4">
-            {/* Logo */}
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-700 via-blue-600 to-sky-500 text-[11px] font-extrabold tracking-tight text-white shadow-md shadow-blue-600/30 ring-1 ring-blue-900/10">
-              DPM
-            </div>
-
-            {/* Nama aplikasi */}
-            <div className="min-w-0 leading-tight">
-              <p className="truncate text-[15px] font-bold tracking-tight text-slate-900">
-                CEK DPM
-                <span className="mx-1 font-normal text-slate-400">·</span>
-                Evaluasi Billing
-              </p>
-              <p className="truncate text-[11px] font-medium text-slate-500">
-                UP3 Banyuwangi
-              </p>
-            </div>
-
-            {/* Status & menu kanan */}
-            <nav className="ml-auto flex items-center gap-2 sm:gap-3">
+        {/* ================= NAVBAR (judul di tengah) ================= */}
+        <header className="sticky top-0 z-40 border-b border-slate-200/70 bg-white/85 shadow-sm backdrop-blur-md">
+          <div className="mx-auto grid w-full max-w-[1800px] grid-cols-[1fr_auto_1fr] items-center px-4 py-3 sm:px-6">
+            {/* kiri: status */}
+            <div className="flex items-center">
               <span className="hidden items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200 sm:inline-flex">
                 <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
                 Sistem Aktif
               </span>
-              <a
-                href="/"
-                className="rounded-lg px-3 py-1.5 text-sm font-semibold text-slate-600 transition hover:bg-blue-50 hover:text-blue-700"
-              >
-                Beranda
-              </a>
-            </nav>
+            </div>
+
+            {/* tengah: judul website */}
+            <div className="flex items-center justify-center gap-2.5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-700 via-blue-600 to-sky-500 text-[11px] font-extrabold tracking-tight text-white shadow-md shadow-blue-600/30 ring-1 ring-blue-900/10">
+                DPM
+              </div>
+              <div className="min-w-0 leading-tight">
+                <p className="whitespace-nowrap text-[15px] font-bold tracking-tight text-slate-900">
+                  CEK DPM
+                  <span className="mx-1 font-normal text-slate-400">·</span>
+                  Evaluasi Billing
+                </p>
+                <p className="whitespace-nowrap text-[11px] font-medium text-slate-500">
+                  UP3 Banyuwangi
+                </p>
+              </div>
+            </div>
+
+            {/* kanan: seimbang */}
+            <div className="flex items-center justify-end" />
           </div>
 
           {/* Garis aksen biru-merah */}
