@@ -15,6 +15,7 @@ import {
   Filter,
   ListChecks,
   Loader2,
+  LogIn,
   MessageSquare,
   RefreshCw,
   Search,
@@ -32,12 +33,21 @@ import * as XLSX from "xlsx";
 /* ============================================================
    CEK DPM · Evaluasi Billing — UP3 Banyuwangi
    - MENU UTAMA: Ceklis Evaluasi · Rekap & Riwayat · Pesan ·
-     Ambil Data AP2T · Unggah Data
+     Login New AP2T · Ambil Data AP2T · Unggah Data
+   - MENU LOGIN NEW AP2T: buka tab newap2t.pln.co.id/crm/ dari
+     aplikasi → userscript v1.7 di tab itu jadi JEMBATAN postMessage
+     (count/page, token otomatis, origin di-whitelist) → aplikasi
+     mengambil data Monitoring Billing Detil LANGSUNG (paralel) dan
+     menyusunnya jadi Excel 57 kolom "pecahan kota" (semua STAN
+     LWBP/WBP/KVARH) siap diunggah. Host AP2T internal PLN —
+     server Vercel tak bisa menjangkaunya, jembatan browser-lah
+     jalurnya
    - MENU AMBIL DATA AP2T: userscript AP2T Bulk Download
-     v1.6 (Monitoring Billing Detil → Excel 58 kolom template
+     v1.7 (Monitoring Billing Detil → Excel 57 kolom template
      "pecahan kota", semua STAN LWBP/WBP/KVARH, token otomatis,
      filter dropdown, paralel ×16) — tombol unduh .user.js +
-     salin kode + panduan pasang & pakai
+     salin kode + panduan pasang & pakai; v1.7 = mode jembatan
+     untuk menu Login New AP2T
    - SEMUA STAN DIAMBIL: LWBP (evaluasi utama — pelanggan 1 FASA
      dulu), WBP dan KVARH (tampil di kolom sendiri; pelanggan
      3 FASA terdeteksi dari meter kVArh)
@@ -139,6 +149,86 @@ function fmtSize(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
 }
 
+/* ============================================================
+   LOGIN NEW AP2T — bridge ambil data langsung dari
+   https://newap2t.pln.co.id/crm/ (host internal PLN, hanya
+   bisa dijangkau browser di jaringan PLN, bukan server Vercel).
+   Alur: menu ini membuka tab AP2T → userscript v1.7 di tab itu
+   menjawab perintah postMessage (count/page) → hasil kembali
+   ke aplikasi → disusun jadi Excel 57 kolom "pecahan kota".
+   ============================================================ */
+const AP2T_URL_CRM = "https://newap2t.pln.co.id/crm/#eb-bridge";
+const AP2T_ORIGINS = ["https://newap2t.pln.co.id", "https://ap2t.pln.co.id"];
+const AP2T_UNITS = ["51670", "51671", "51672", "51673", "51675"];
+const AP2T_KLPS = ["51BWGBA", "51BWGBL", "51BWGP", "51BWGP1", "51BWGSK", "51BWGAP", "51BWGH", "51BWGXX"];
+const AP2T_TARIF = ["SEMUA", "R1", "R1M", "R2", "R3", "B1", "B2", "B3", "I1", "I2", "I3", "P1", "P2", "P3", "S1", "T1", "T2", "T3", "L", "C"];
+const AP2T_DAYA = ["SEMUA", "450", "900", "1300", "2200", "3300", "4400", "5500", "6600", "7700", "11000", "13200", "16500", "22000", "33000", "41500", "53000", "66000", "106000", "200000"];
+const AP2T_POSTING = ["SEMUA", "0", "1", "2", "3"];
+
+/* 57 kolom template "pecahan kota" — identik userscript AP2T */
+const AP2T_COLS = ["BLTH","IDPEL","NOPEL","NAMA","UNITAP","UNITUP","KODEPOSTING","KDKELOMPOK","KDPROSES","KDDK","TARIF","DAYA","TG","FKMKWH","FKMKVARH","SLALWBP","LWBPCABUT","LWBPPASANG","SAHLWBP","LWBPPAKAI","SLAWBP","THBLMUT","WBPCABUT","WBPPASANG","SAHWBP","WBPPAKAI","SLAKVARH","KVARHCABUT","KVARHPASANG","SAHKVARH","KVARHPAKAI","KELBKVARH","KVAMAX_WBP","DAYAMAX","DAYAMAX_WBP","TGLBACA","TGLUPLOAD","TGLINISIALISASI","NAMAPNJ","KODERBM","DLPD","DLPD_LM","KDPEMBMETER","PTGENTRIMETER","KODE_BACA","KELAINAN_BC_METER","MSG","DLPD_FKM","DLPD_KVARH","DLPD_3BLN","DLPD_JNSMUTASI","DLPD_TGLBACA","ALASAN_ENTRI","ALASAN_KOREKSI","SAHLWBP_IMPORT","SAHWBP_IMPORT","SAHKVARH_IMPORT"];
+
+type EbRes = {
+  type: string;
+  id: string;
+  ok?: boolean;
+  rows?: Record<string, unknown>[];
+  totalItems?: number;
+  error?: string;
+  pesan?: string;
+};
+
+function ap2tSTrim(v: unknown): string | null {
+  if (v === null || v === undefined) return null;
+  const t = String(v).replace(/\s+$/g, "");
+  return t === "" ? null : t;
+}
+function ap2tNum(v: unknown): number | null {
+  if (v === null || v === undefined || v === "") return null;
+  const n = typeof v === "number" ? v : Number(String(v).trim());
+  return Number.isFinite(n) ? n : null;
+}
+/* pemetaan baris API AP2T → 57 kolom template (port userscript) */
+function ap2tMapRow(r: Record<string, unknown>): (string | number | null)[] {
+  const unitap = String(r.unitap ?? "");
+  const klp = String(r.kdprosesklp ?? "");
+  const extra = klp.indexOf(unitap) === 0 ? klp.slice(unitap.length) : "";
+  const kddk = ap2tSTrim(r.kddk) ?? "";
+  return [
+    ap2tSTrim(r.thblrek), ap2tSTrim(r.idpel), null, ap2tSTrim(r.nama),
+    ap2tSTrim(r.unitap), ap2tSTrim(r.unitup), ap2tSTrim(r.postingbilling),
+    extra.length > 1 ? extra.charAt(1) : null,
+    extra.length > 0 ? extra.charAt(0) : null,
+    kddk, ap2tSTrim(r.tarif), ap2tNum(r.daya), null,
+    ap2tNum(r.fakm), ap2tNum(r.fakmkvarh), ap2tNum(r.slalwbp),
+    ap2tNum(r.sahlwbp_cabut), ap2tNum(r.slalwbp_pasang), ap2tNum(r.sahlwbp),
+    ap2tNum(r.kwhlwbp), ap2tNum(r.slawbp), ap2tSTrim(r.thblrek),
+    ap2tNum(r.sahwbp_cabut), ap2tNum(r.slawbp_pasang), ap2tNum(r.sahwbp),
+    ap2tNum(r.kwhwbp), ap2tNum(r.slakvarh), ap2tNum(r.sahkvarh_cabut),
+    ap2tNum(r.slakvarh_pasang), ap2tNum(r.sahkvarh), null,
+    ap2tNum(r.kelbkvarh), null, ap2tNum(r.dayamaks), ap2tNum(r.dayamax_wbp),
+    null, null, null, null, kddk ? kddk.slice(0, 7) : null,
+    ap2tSTrim(r.dlpd), ap2tSTrim(r.dlpd_lm), null, null, null, null,
+    ap2tSTrim(r.msg), ap2tSTrim(r.dlpd_fkm), ap2tSTrim(r.dlpd_kvarh),
+    ap2tSTrim(r.dlpd_3bln), ap2tSTrim(r.dlpd_jnsmutasi), ap2tSTrim(r.dlpd_tglbaca),
+    null, ap2tSTrim(r.alasan_koreksi),
+    ap2tNum(r.sahlwbp_exp), ap2tNum(r.sahwbp_exp), ap2tNum(r.sahkvarh_exp),
+  ];
+}
+function ebNextMonth(): string {
+  const d = new Date();
+  const t = new Date(d.getFullYear(), d.getMonth() + 1, 1);
+  return `${t.getFullYear()}${String(t.getMonth() + 1).padStart(2, "0")}`;
+}
+function ebShiftMonth(v: string, d: number): string {
+  const now = new Date();
+  const s = String(v || "").replace(/\D/g, "") || ebNextMonth();
+  const t = new Date(Number(s.slice(0, 4)) || now.getFullYear(), (Number(s.slice(4, 6)) || now.getMonth() + 1) - 1 + d, 1);
+  return `${t.getFullYear()}${String(t.getMonth() + 1).padStart(2, "0")}`;
+}
+const ebULabel = (u: string): string => (u === "" ? "SEMUA" : u);
+
+
 /* ---------- tipe data ---------- */
 
 type SheetResult = {
@@ -171,7 +261,7 @@ type HistoryRow = {
 
 type Phase = "idle" | "uploading" | "done" | "error";
 
-type MenuKey = "ceklis" | "data" | "pesan" | "ap2t" | "unggah";
+type MenuKey = "ceklis" | "data" | "pesan" | "loginap2t" | "ap2t" | "unggah";
 
 type JenisPilih = "otomatis" | "SOREK" | "DPM";
 
@@ -728,6 +818,266 @@ export default function HomePage() {
       window.open("/ap2t-bulk-download.user.js", "_blank");
     }
   }, []);
+
+  /* ---- login new ap2t: bridge + ambil data langsung ---- */
+  const [ebStat, setEbStat] = useState<{ versi: string; adaToken: boolean; exp: string | null } | null>(null);
+  const [ebTabAda, setEbTabAda] = useState(false);
+  const ebTabRef = useRef<Window | null>(null);
+  const ebPend = useRef<Map<string, { resolve: (v: EbRes) => void; timer: ReturnType<typeof setTimeout> }>>(new Map());
+  const ebStop = useRef(false);
+  const [ebThblrek, setEbThblrek] = useState<string>(ebNextMonth());
+  const [ebUnitups, setEbUnitups] = useState<string[]>(["SEMUA"]);
+  const [ebKlps, setEbKlps] = useState<string[]>(["SEMUA"]);
+  const [ebTarif, setEbTarif] = useState("SEMUA");
+  const [ebDaya, setEbDaya] = useState("SEMUA");
+  const [ebPosting, setEbPosting] = useState("SEMUA");
+  const [ebIdpel, setEbIdpel] = useState("");
+  const [ebPar, setEbPar] = useState(6);
+  const [ebRun, setEbRun] = useState(false);
+  const [ebPct, setEbPct] = useState(0);
+  const [ebTeks, setEbTeks] = useState("");
+  const [ebLog, setEbLog] = useState<string[]>([]);
+  const [ebDone, setEbDone] = useState<{ n: number; file: string } | null>(null);
+
+  const ebLogPush = useCallback((s: string) => {
+    setEbLog((old) => [...old.slice(-140), `[${new Date().toLocaleTimeString("id-ID")}] ${s}`]);
+  }, []);
+
+  const ebBukaTab = useCallback(() => {
+    const w = window.open(AP2T_URL_CRM, "ap2tbridge");
+    ebTabRef.current = w;
+    setEbStat(null);
+    setEbTabAda(!!w);
+    if (!w) {
+      toast.error("Popup diblokir browser — izinkan popup untuk situs ini, lalu klik lagi.");
+    } else {
+      toast.success("Tab AP2T terbuka. Login di tab itu (lakukan 1 pencarian bila titik masih merah).");
+    }
+  }, []);
+
+  /* pesan masuk dari userscript di tab AP2T (EB-HELLO / EB-RES / EB-BYE) */
+  useEffect(() => {
+    const onMsg = (ev: MessageEvent) => {
+      if (!AP2T_ORIGINS.includes(ev.origin)) return;
+      const d = ev.data as Record<string, unknown> | null;
+      if (!d || typeof d !== "object") return;
+      const t = String(d.type ?? "");
+      if (t === "EB-HELLO") {
+        setEbStat({
+          versi: String(d.versi ?? "?"),
+          adaToken: !!d.adaToken,
+          exp: d.tokenExp ? String(d.tokenExp) : null,
+        });
+      } else if (t === "EB-RES") {
+        const id = String(d.id ?? "");
+        const p = ebPend.current.get(id);
+        if (p) {
+          ebPend.current.delete(id);
+          clearTimeout(p.timer);
+          p.resolve(d as EbRes);
+        }
+      } else if (t === "EB-BYE") {
+        setEbStat(null);
+      }
+    };
+    window.addEventListener("message", onMsg);
+    const iv = setInterval(() => {
+      const t = ebTabRef.current;
+      if (t && t.closed) {
+        ebTabRef.current = null;
+        setEbStat(null);
+        setEbTabAda(false);
+      }
+    }, 1500);
+    return () => {
+      window.removeEventListener("message", onMsg);
+      clearInterval(iv);
+    };
+  }, []);
+
+  /* kirim perintah ke userscript di tab AP2T, tunggu balasan */
+  const ebReq = useCallback(
+    (cmd: "count" | "page", filter: Record<string, unknown>, page = 0, size = 1): Promise<EbRes> => {
+      return new Promise((resolve) => {
+        const tab = ebTabRef.current;
+        const id = "r" + Math.random().toString(36).slice(2, 10);
+        const timer = setTimeout(() => {
+          ebPend.current.delete(id);
+          resolve({ type: "EB-RES", id, ok: false, error: "TIMEOUT", pesan: "Tab AP2T tidak menjawab dalam 3 menit — periksa tab & userscript v1.7." });
+        }, 180000);
+        ebPend.current.set(id, { resolve, timer });
+        try {
+          if (!tab || tab.closed) throw new Error("TABB");
+          tab.postMessage({ type: "EB-REQ", id, cmd, filter, page, size }, AP2T_ORIGINS[0]);
+        } catch {
+          clearTimeout(timer);
+          ebPend.current.delete(id);
+          resolve({ type: "EB-RES", id, ok: false, error: "TAB_TUTUP", pesan: "Tab AP2T sudah ditutup — buka & login ulang." });
+        }
+      });
+    },
+    []
+  );
+
+  const ebFilterNow = useCallback(
+    (unitup: string): Record<string, unknown> => ({
+      thblrek: ebThblrek,
+      unitupi: "51",
+      unitap: "51BWG",
+      unitup,
+      tarif: ebTarif,
+      daya: ebDaya,
+      idpel: ebIdpel,
+      postingbilling: ebPosting,
+      kdProsesKlp: ebKlps.includes("SEMUA") ? "SEMUA" : ebKlps.filter((k) => k !== "SEMUA").join(","),
+    }),
+    [ebThblrek, ebTarif, ebDaya, ebIdpel, ebPosting, ebKlps]
+  );
+
+  const ebUnitsTerpilih = useCallback(
+    () => (ebUnitups.includes("SEMUA") ? [""] : ebUnitups.filter((u) => u !== "SEMUA")),
+    [ebUnitups]
+  );
+
+  const ebCek = useCallback(async () => {
+    const tab = ebTabRef.current;
+    if (!tab || tab.closed) {
+      toast.error("Buka & login AP2T dulu (tombol di atas).");
+      return;
+    }
+    if (!ebStat?.adaToken) {
+      toast.error("Token AP2T belum ada — login di tab AP2T, lakukan 1 pencarian bila perlu.");
+      return;
+    }
+    const units = ebUnitsTerpilih();
+    const klpTxt = ebKlps.includes("SEMUA") ? "SEMUA" : ebKlps.filter((k) => k !== "SEMUA").join("+");
+    ebLogPush(`Cek jumlah — unitup [${units.map(ebULabel).join(", ")}] · klp ${klpTxt} · thblrek ${ebThblrek} · tarif ${ebTarif} · daya ${ebDaya}`);
+    for (const u of units) {
+      const r = await ebReq("count", ebFilterNow(u), 0, 1);
+      if (!r.ok) {
+        ebLogPush(`GAGAL (${r.pesan || r.error || "?"}) — cek tab AP2T.`);
+        return;
+      }
+      ebLogPush(`unitup ${ebULabel(u)}: ${nf.format(r.totalItems ?? 0)} baris`);
+    }
+  }, [ebStat, ebReq, ebFilterNow, ebUnitsTerpilih, ebKlps, ebThblrek, ebTarif, ebDaya, ebLogPush]);
+
+  const ebAmbil = useCallback(async () => {
+    if (ebRun) return;
+    const tab = ebTabRef.current;
+    if (!tab || tab.closed) {
+      toast.error("Buka & login AP2T dulu (tombol di atas).");
+      return;
+    }
+    if (!ebStat?.adaToken) {
+      toast.error("Token AP2T belum ada — login di tab AP2T, lakukan 1 pencarian bila perlu.");
+      return;
+    }
+    const units = ebUnitsTerpilih();
+    const klpTxt = ebKlps.includes("SEMUA") ? "SEMUA" : ebKlps.filter((k) => k !== "SEMUA").join("+");
+    setEbRun(true);
+    setEbDone(null);
+    setEbPct(0);
+    setEbTeks("");
+    ebStop.current = false;
+    const t0 = Date.now();
+    const all: Record<string, unknown>[] = [];
+    const C = Math.max(1, Math.min(8, ebPar || 6));
+    const klpLine = `unitup [${units.map(ebULabel).join(", ")}] · klp ${klpTxt} · thblrek ${ebThblrek} · tarif ${ebTarif} · daya ${ebDaya} · posting ${ebPosting} · paralel ×${C}`;
+    try {
+      ebLogPush("Mulai: " + klpLine);
+      for (let i = 0; i < units.length; i++) {
+        const u = units[i];
+        const f = ebFilterNow(u);
+        setEbTeks(`unitup ${ebULabel(u)} [${i + 1}/${units.length}] — permintaan awal…`);
+        const r0 = await ebReq("page", f, 0, 20000);
+        if (!r0.ok) throw new Error(r0.pesan || r0.error || "Permintaan awal gagal");
+        const total = r0.totalItems ?? 0;
+        const rows0 = r0.rows ?? [];
+        if (rows0.length >= total) {
+          all.push(...rows0);
+          ebLogPush(`unitup ${ebULabel(u)}: ${nf.format(rows0.length)} baris dalam 1 permintaan ✔`);
+        } else {
+          const pageSize = Math.max(1, rows0.length);
+          const totalPages = Math.max(1, Math.ceil(total / pageSize));
+          if (rows0.length) all.push(...rows0);
+          ebLogPush(`unitup ${ebULabel(u)}: total ${nf.format(total)} baris — ${totalPages} halaman ukuran ${pageSize}, unduh paralel ×${C}`);
+          let got = rows0.length ? 1 : 0;
+          let idx = rows0.length ? 1 : 0;
+          let err: string | null = null;
+          const workers = Array.from({ length: C }, async () => {
+            try {
+              while (true) {
+                if (ebStop.current || err) return;
+                const p = idx++;
+                if (p >= totalPages) return;
+                const r = await ebReq("page", f, p, pageSize);
+                if (!r.ok) {
+                  if (!err) err = r.pesan || r.error || `hal ${p} gagal`;
+                  return;
+                }
+                all.push(...(r.rows ?? []));
+                got++;
+                const frac = (i + got / totalPages) / units.length;
+                const secs = (Date.now() - t0) / 1000;
+                const eta = frac > 0.01 ? Math.round((secs / frac) * (1 - frac)) : NaN;
+                setEbPct(frac * 100);
+                setEbTeks(
+                  `unitup ${ebULabel(u)} [${i + 1}/${units.length}] — hal ${got}/${totalPages} · ${nf.format(all.length)} baris` +
+                    (isFinite(eta) ? ` · sisa ±${eta >= 60 ? Math.round(eta / 60) + " mnt" : eta + " dtk"}` : "")
+                );
+              }
+            } catch (e) {
+              if (!err) err = String((e as Error)?.message || e);
+            }
+          });
+          await Promise.all(workers);
+          if (ebStop.current) throw new Error("DIHENTIKAN");
+          if (err) throw new Error(err);
+        }
+      }
+      if (ebStop.current) throw new Error("DIHENTIKAN");
+      setEbTeks(`Menyusun Excel (${nf.format(all.length)} baris)…`);
+      ebLogPush(`Menyusun Excel (${nf.format(all.length)} baris)…`);
+      const aoa: (string | number | null)[][] = [AP2T_COLS];
+      for (const r of all) aoa.push(ap2tMapRow(r));
+      const ws = XLSX.utils.aoa_to_sheet(aoa);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "Sheet1");
+      const nama =
+        `billing-${ebThblrek || "data"}-` +
+        (units.length === 1 && units[0] ? "unitup" + units[0] : "up3") +
+        `-${all.length}baris.xlsx`;
+      XLSX.writeFile(wb, nama);
+      setEbDone({ n: all.length, file: nama });
+      setEbPct(100);
+      setEbTeks(`SELESAI · ${nf.format(all.length)} baris → ${nama}`);
+      ebLogPush(`SELESAI: ${nf.format(all.length)} baris → ${nama}`);
+    } catch (e) {
+      const msg = String((e as Error)?.message || e);
+      if (msg === "DIHENTIKAN") {
+        setEbTeks("Dihentikan — data belum disimpan.");
+        ebLogPush("Dihentikan pengguna.");
+      } else {
+        setEbTeks("GAGAL: " + msg);
+        ebLogPush("GAGAL: " + msg);
+      }
+    } finally {
+      setEbRun(false);
+    }
+  }, [ebRun, ebStat, ebUnitsTerpilih, ebKlps, ebThblrek, ebTarif, ebDaya, ebPosting, ebPar, ebReq, ebFilterNow, ebLogPush]);
+
+  const ebToggle = (list: string[], setList: (v: string[]) => void, v: string) => {
+    if (v === "SEMUA") {
+      setList(["SEMUA"]);
+      return;
+    }
+    const out = list.filter((x) => x !== "SEMUA");
+    const i = out.indexOf(v);
+    if (i === -1) out.push(v);
+    else out.splice(i, 1);
+    setList(out.length ? out : ["SEMUA"]);
+  };
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -1573,6 +1923,7 @@ export default function HomePage() {
           { key: "ceklis", label: "Ceklis Evaluasi", icon: Sigma },
           { key: "data", label: "Rekap & Riwayat", icon: Database },
           { key: "pesan", label: "Pesan", icon: MessageSquare },
+          { key: "loginap2t", label: "Login New AP2T", icon: LogIn },
           { key: "ap2t", label: "Ambil Data AP2T", icon: Download },
           { key: "unggah", label: "Unggah Data", icon: UploadCloud },
         ] as Array<{ key: MenuKey; label: string; icon: React.ComponentType<{ className?: string }> }>).map(
@@ -2549,6 +2900,334 @@ export default function HomePage() {
       </section>
       )}
 
+      {/* ================= LOGIN NEW AP2T (bridge) ================= */}
+      {menu === "loginap2t" && (
+      <section className="mt-4 rounded-2xl border border-slate-200/80 bg-white/90 p-4 shadow-sm shadow-slate-900/5 backdrop-blur sm:p-5">
+        {/* kepala */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-sky-600 to-blue-700 text-white shadow-md shadow-blue-600/25">
+              <LogIn className="h-4 w-4" />
+            </span>
+            <div className="leading-tight">
+              <h3 className="text-sm font-extrabold tracking-tight text-slate-900">
+                Login New AP2T
+              </h3>
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                Ambil data langsung · newap2t.pln.co.id/crm
+              </p>
+            </div>
+          </div>
+          {/* status koneksi */}
+          {ebStat ? (
+            <span
+              className={
+                "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[10px] font-bold ring-1 " +
+                (ebStat.adaToken
+                  ? "bg-emerald-50 text-emerald-800 ring-emerald-200"
+                  : "bg-amber-50 text-amber-800 ring-amber-200")
+              }
+            >
+              <span
+                className={
+                  "h-2 w-2 rounded-full " +
+                  (ebStat.adaToken ? "animate-pulse bg-emerald-500" : "bg-amber-500")
+                }
+              />
+              {ebStat.adaToken ? "TERHUBUNG · token siap" : "TERHUBUNG · login dulu di tab AP2T"}
+              {ebStat.exp ? ` · exp ${ebStat.exp}` : ""}
+              {ebStat.versi ? ` · v${ebStat.versi}` : ""}
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1.5 text-[10px] font-bold text-slate-500 ring-1 ring-slate-200">
+              <span className="h-2 w-2 rounded-full bg-slate-400" />
+              BELUM TERHUBUNG
+            </span>
+          )}
+        </div>
+
+        {/* langkah 1: buka tab ap2t */}
+        <div className="mt-3 rounded-xl bg-gradient-to-r from-sky-50 to-blue-50 p-3.5 ring-1 ring-sky-200">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-[240px] flex-1">
+              <p className="text-xs font-bold text-slate-800">
+                1 · Buka tab AP2T dari sini, lalu login dengan akun AP2T Anda
+              </p>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
+                Tab <b>newap2t.pln.co.id/crm</b> terbuka di jendela baru — login
+                di sana seperti biasa (aplikasi <b>tidak menyimpan</b> username/password
+                Anda; token ditangkap otomatis oleh userscript). Bila titik status
+                di atas masih kuning setelah login, lakukan{" "}
+                <b>1 pencarian apa pun</b> di tab AP2T.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={ebBukaTab}
+              className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-sky-600 to-blue-700 px-4 py-2.5 text-xs font-extrabold text-white shadow-lg shadow-blue-600/30 transition hover:from-sky-700 hover:to-blue-800"
+            >
+              <LogIn className="h-4 w-4" />
+              {ebTabAda ? "Buka / Fokus Ulang Tab AP2T" : "Buka & Login AP2T"}
+            </button>
+          </div>
+        </div>
+
+        {/* syarat userscript */}
+        {(!ebStat || ebStat.versi !== "1.7") && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl bg-amber-50 p-3 ring-1 ring-amber-200">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+            <p className="min-w-[220px] flex-1 text-[11px] leading-relaxed text-amber-900">
+              {ebStat && ebStat.versi && ebStat.versi !== "1.7"
+                ? `Userscript di tab AP2T masih v${ebStat.versi} — perbarui ke v1.7: buka menu "Ambil Data AP2T" di aplikasi ini, unduh & pasang ulang, kemudian muat ulang tab AP2T.`
+                : "Jembatan butuh userscript v1.7 terpasang di browser (sekali saja). Ambil di menu \"Ambil Data AP2T\" → Unduh Userscript → pasang di Tampermonkey → muat ulang tab AP2T."}
+            </p>
+          </div>
+        )}
+
+        {/* langkah 2: filter */}
+        <div className="mt-3 rounded-xl bg-slate-50 p-3.5 ring-1 ring-slate-200">
+          <p className="text-xs font-bold text-slate-800">2 · Filter data Monitoring Billing Detil</p>
+          <div className="mt-2.5 grid gap-3 lg:grid-cols-2">
+            {/* kiri: bulan + unitup + klp */}
+            <div className="space-y-3">
+              {/* bulan rekening */}
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                  Bulan rekening (thblrek)
+                </p>
+                <div className="mt-1.5 flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setEbThblrek(ebShiftMonth(ebThblrek, -1))}
+                    className="rounded-lg bg-white px-2.5 py-1.5 text-xs font-bold text-slate-600 ring-1 ring-slate-200 transition hover:bg-slate-100"
+                  >
+                    ‹
+                  </button>
+                  <input
+                    value={ebThblrek}
+                    onChange={(e) => setEbThblrek(e.target.value.replace(/[^\d]/g, "").slice(0, 6))}
+                    className="w-24 rounded-lg border-2 border-slate-200 bg-white px-2 py-1.5 text-center text-xs font-bold text-slate-800 outline-none transition focus:border-sky-500"
+                    placeholder="YYYYMM"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setEbThblrek(ebShiftMonth(ebThblrek, +1))}
+                    className="rounded-lg bg-white px-2.5 py-1.5 text-xs font-bold text-slate-600 ring-1 ring-slate-200 transition hover:bg-slate-100"
+                  >
+                    ›
+                  </button>
+                  <span className="text-[10px] text-slate-400">kosong = semua bulan</span>
+                </div>
+              </div>
+              {/* unitup */}
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                  Unitup — multi-pilih
+                </p>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {["SEMUA", ...AP2T_UNITS].map((u) => {
+                    const on = ebUnitups.includes(u);
+                    return (
+                      <button
+                        key={u}
+                        type="button"
+                        onClick={() => ebToggle(ebUnitups, setEbUnitups, u)}
+                        className={
+                          "rounded-lg px-2.5 py-1.5 text-[10px] font-extrabold transition " +
+                          (on
+                            ? "bg-sky-600 text-white shadow-sm shadow-sky-600/30"
+                            : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100")
+                        }
+                      >
+                        {u}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              {/* kode proses */}
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                  Kode proses — multi-pilih
+                </p>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {["SEMUA", ...AP2T_KLPS].map((k) => {
+                    const on = ebKlps.includes(k);
+                    return (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => ebToggle(ebKlps, setEbKlps, k)}
+                        className={
+                          "rounded-lg px-2.5 py-1.5 text-[10px] font-extrabold transition " +
+                          (on
+                            ? "bg-violet-600 text-white shadow-sm shadow-violet-600/30"
+                            : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100")
+                        }
+                      >
+                        {k}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+            {/* kanan: tarif/daya/posting/idpel/paralel */}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Tarif</p>
+                <select
+                  value={ebTarif}
+                  onChange={(e) => setEbTarif(e.target.value)}
+                  className="mt-1.5 w-full appearance-none rounded-lg border-2 border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 outline-none transition focus:border-sky-500"
+                >
+                  {AP2T_TARIF.map((t) => (
+                    <option key={t} value={t}>{t}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Daya (VA)</p>
+                <select
+                  value={ebDaya}
+                  onChange={(e) => setEbDaya(e.target.value)}
+                  className="mt-1.5 w-full appearance-none rounded-lg border-2 border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 outline-none transition focus:border-sky-500"
+                >
+                  {AP2T_DAYA.map((t) => (
+                    <option key={t} value={t}>{t}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Posting billing</p>
+                <select
+                  value={ebPosting}
+                  onChange={(e) => setEbPosting(e.target.value)}
+                  className="mt-1.5 w-full appearance-none rounded-lg border-2 border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 outline-none transition focus:border-sky-500"
+                >
+                  {AP2T_POSTING.map((t) => (
+                    <option key={t} value={t}>{t}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Idpel (ops.)</p>
+                <input
+                  value={ebIdpel}
+                  onChange={(e) => setEbIdpel(e.target.value.trim())}
+                  placeholder="kosong = semua"
+                  className="mt-1.5 w-full rounded-lg border-2 border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 outline-none transition focus:border-sky-500"
+                />
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Paralel (1–8)</p>
+                <input
+                  type="number"
+                  min={1}
+                  max={8}
+                  value={ebPar}
+                  onChange={(e) => setEbPar(Number(e.target.value) || 6)}
+                  disabled={ebRun}
+                  className="mt-1.5 w-20 rounded-lg border-2 border-slate-200 bg-white px-2.5 py-1.5 text-center text-xs font-bold text-slate-800 outline-none transition focus:border-sky-500 disabled:cursor-not-allowed disabled:bg-slate-100"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* langkah 3: ambil */}
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={ebCek}
+            disabled={ebRun}
+            className="flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2.5 text-xs font-extrabold text-slate-600 ring-1 ring-slate-200 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Search className="h-4 w-4" />
+            Cek Jumlah
+          </button>
+          <button
+            type="button"
+            onClick={ebAmbil}
+            disabled={ebRun || !ebStat?.adaToken}
+            className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-green-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-lg shadow-emerald-600/30 transition hover:from-emerald-700 hover:to-green-700 disabled:cursor-not-allowed disabled:from-slate-300 disabled:to-slate-300 disabled:shadow-none"
+          >
+            <Download className="h-4 w-4" />
+            Mulai Ambil Data
+          </button>
+          {ebRun && (
+            <button
+              type="button"
+              onClick={() => {
+                ebStop.current = true;
+              }}
+              className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-red-600 to-red-700 px-4 py-2.5 text-xs font-extrabold text-white shadow-lg shadow-red-600/30 transition hover:from-red-700 hover:to-red-800"
+            >
+              <XCircle className="h-4 w-4" />
+              Stop
+            </button>
+          )}
+        </div>
+
+        {/* progres */}
+        {(ebRun || ebPct > 0) && (
+          <div className="mt-3">
+            <div className="h-3 overflow-hidden rounded-full bg-slate-200">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-sky-500 transition-all"
+                style={{ width: `${Math.min(100, Math.max(0, ebPct))}%` }}
+              />
+            </div>
+            <p className="mt-1.5 text-center text-[10.5px] font-semibold text-slate-600">{ebTeks}</p>
+          </div>
+        )}
+
+        {/* hasil selesai */}
+        {ebDone && !ebRun && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-emerald-50 p-3.5 ring-1 ring-emerald-200">
+            <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
+            <p className="min-w-[220px] flex-1 text-xs leading-relaxed text-emerald-900">
+              <b>{nf.format(ebDone.n)} baris</b> berhasil diambil → file{" "}
+              <code className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold">{ebDone.file}</code>{" "}
+              terunduh (format 57 kolom "pecahan kota", semua STAN LWBP/WBP/KVARH).
+              Lanjut: menu <b>Unggah Data</b> → pilih jenis <b>DPM — periode INI</b> (atau SOREK untuk bulan lalu).
+            </p>
+          </div>
+        )}
+
+        {/* log */}
+        {ebLog.length > 0 && (
+          <div className="mt-3 max-h-44 overflow-auto rounded-xl border border-slate-800 bg-slate-900 p-3 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap text-emerald-300">
+            {ebLog.join("\n")}
+          </div>
+        )}
+
+        {/* catatan cara kerja */}
+        <details className="mt-3 rounded-xl bg-slate-50 ring-1 ring-slate-200">
+          <summary className="cursor-pointer select-none px-4 py-2.5 text-[11px] font-extrabold text-slate-500">
+            Cara kerja &amp; syarat (buka untuk detail)
+          </summary>
+          <div className="px-4 pb-3 text-[11px] leading-relaxed text-slate-600">
+            <p className="mt-1">
+              Server AP2T (<code className="rounded bg-slate-200 px-1 py-0.5 text-[10px]">newap2t.pln.co.id</code>)
+              hanya dikenal di <b>jaringan internal PLN</b> — aplikasi ini (Vercel) tidak dapat
+              menjangkaunya langsung. Karena itu menu ini memakai <b>jembatan browser</b>: tab
+              AP2T yang Anda buka dari sini berisi userscript v1.7 yang menjawab perintah
+              aplikasi (postMessage, origin di-whitelist) dan mengambil data dengan hak
+              akses <b>akun AP2T Anda sendiri</b>.
+            </p>
+            <ul className="mt-2 list-disc space-y-1 pl-5">
+              <li>Userscript <b>v1.7</b> harus terpasang (menu Ambil Data AP2T) — sekali saja per komputer.</li>
+              <li>Tab AP2T harus <b>tetap terbuka</b> selama mengambil data (boleh di belakang tab).</li>
+              <li>Buka aplikasi ini di browser/komputer yang sama &amp; berada di jaringan PLN.</li>
+              <li>Token kedaluwarsa? Login ulang di tab AP2T, lalu klik "Mulai Ambil Data" lagi.</li>
+              <li>Alur lengkap: <b>Login New AP2T</b> → <b>Unggah Data</b> → <b>Ceklis Evaluasi</b>.</li>
+            </ul>
+          </div>
+        </details>
+      </section>
+      )}
+
       {/* ================= AMBIL DATA AP2T (userscript) ================= */}
       {menu === "ap2t" && (
       <section className="mt-4 rounded-2xl border border-slate-200/80 bg-white/90 p-4 shadow-sm shadow-slate-900/5 backdrop-blur sm:p-5">
@@ -2568,7 +3247,7 @@ export default function HomePage() {
             </div>
           </div>
           <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-extrabold text-amber-700 ring-1 ring-amber-200">
-            v1.6
+            v1.7
           </span>
         </div>
 
@@ -2576,7 +3255,7 @@ export default function HomePage() {
           Pasang userscript ini di browser Anda untuk mengunduh{" "}
           <b className="font-extrabold">SEMUA baris Monitoring Billing Detil</b>{" "}
           dari AP2T sekaligus menjadi file Excel (format template{" "}
-          <b className="font-extrabold">&ldquo;pecahan kota&rdquo;, 58 kolom</b>) —
+          <b className="font-extrabold">&ldquo;pecahan kota&rdquo;, 57 kolom</b>) —
           lengkap dengan <b className="font-extrabold">semua STAN: LWBP, WBP, dan KVARH</b>{" "}
           (STAN LALU / CABUT / PASANG / SAH per register), FAKTOR KWH/KVARH, DLPD,
           dan MSG. File hasilnya{" "}
@@ -2584,6 +3263,18 @@ export default function HomePage() {
           menu &ldquo;Unggah Data&rdquo; aplikasi ini (pilih jenis{" "}
           <b>DPM — periode INI</b> atau <b>SOREK — periode LALU</b>).
         </p>
+
+        {/* v1.7: bridge */}
+        <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl bg-sky-50 p-3 ring-1 ring-sky-200">
+          <LogIn className="h-4 w-4 shrink-0 text-sky-600" />
+          <p className="min-w-[220px] flex-1 text-[11px] leading-relaxed text-sky-900">
+            <b>BARU di v1.7 — mode JEMBATAN:</b> setelah terpasang, buka menu{" "}
+            <b>Login New AP2T</b> di aplikasi ini. Tab AP2T yang dibuka dari sana akan
+            melayani perintah aplikasi, sehingga pengambilan data bisa dijalankan
+            <b> langsung dari aplikasi</b> (filter, progres, dan unduh Excel di sini)
+            — tanpa mengoperasikan panel di halaman AP2T.
+          </p>
+        </div>
 
         {/* tombol unduh + salin */}
         <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -2692,7 +3383,7 @@ export default function HomePage() {
         {/* info chips */}
         <div className="mt-4 flex flex-wrap gap-1.5">
           {[
-            "58 kolom template pecahan kota",
+            "57 kolom template pecahan kota",
             "Semua STAN: LWBP + WBP + KVARH",
             "Token otomatis (tanpa salin-tempel)",
             "Paralel 1–16 unduhan",
@@ -2731,7 +3422,7 @@ export default function HomePage() {
 {`// ==UserScript==
 // @name         AP2T Bulk Download – Monitoring Billing Detil
 // @namespace    ap2t-billing-bulk
-// @version      1.6
+// @version      1.7
 // @description  Unduh SEMUA baris Monitoring Billing Detil AP2T
 //               → Excel (.xlsx) format template (pecahan kota),
 //               paralel & cepat, token OTOMATIS. SEMUA filter berupa

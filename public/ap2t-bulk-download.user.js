@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         AP2T Bulk Download – Monitoring Billing Detil
 // @namespace    ap2t-billing-bulk
-// @version      1.6
-// @description  Unduh SEMUA baris Monitoring Billing Detil AP2T → Excel (.xlsx) format template (pecahan kota), paralel & cepat, token OTOMATIS. SEMUA filter berupa dropdown (bisa cari, multi-pilih, nilai kustom): unitup, kode proses (8 pilihan), tarif, daya, posting billing.
+// @version      1.7
+// @description  Unduh SEMUA baris Monitoring Billing Detil AP2T → Excel (.xlsx) format template (pecahan kota), paralel & cepat, token OTOMATIS. SEMUA filter berupa dropdown (bisa cari, multi-pilih, nilai kustom): unitup, kode proses (8 pilihan), tarif, daya, posting billing. v1.7: mode JEMBATAN aplikasi Evaluasi Billing (menu Login New AP2T) — ambil data langsung dari aplikasi.
 // @match        https://newap2t.pln.co.id/*
 // @match        https://ap2t.pln.co.id/*
 // @noframes
@@ -1317,6 +1317,94 @@
     return shiftMonth(d.getFullYear() * 100 + (d.getMonth() + 1), 1);
   }
 
+  /* ================= v1.7: BRIDGE APLIKASI EVALUASI BILLING =================
+     Bila halaman AP2T dibuka dari aplikasi Evaluasi Billing (menu
+     "Login New AP2T"), tab ini menjadi JEMBATAN: aplikasi kirim
+     perintah EB-REQ (count/page) via postMessage -> skrip memanggil
+     API AP2T (same-origin, token otomatis) -> hasil dibalas EB-RES.
+     Origin aplikasi di-whitelist; username/password TIDAK pernah
+     melewati aplikasi. */
+  var EB_ORIGINS = ["https://evaluasibilling.vercel.app", "http://localhost:3000"];
+
+  function ebAllowed(o) { return EB_ORIGINS.indexOf(String(o)) !== -1; }
+
+  function ebHello() {
+    try {
+      if (!window.opener) return;
+      var expTxt = null;
+      var tok = bestToken() || "";
+      if (/^eyJ/.test(tok)) {
+        try {
+          var pad = tok.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+          while (pad.length % 4) pad += "=";
+          var p = JSON.parse(atob(pad));
+          if (p && p.exp) expTxt = new Date(p.exp * 1000).toLocaleString("id-ID");
+        } catch (e) {}
+      }
+      window.opener.postMessage({
+        type: "EB-HELLO", versi: "1.7", adaToken: !!bestToken(),
+        tokenExp: expTxt, url: location.origin + location.pathname,
+      }, "*");
+    } catch (e) {}
+  }
+
+  async function ebHandle(ev) {
+    if (!ebAllowed(ev.origin)) return;
+    var d = ev.data;
+    if (!d || d.type !== "EB-REQ" || !d.id) return;
+    var reply = { type: "EB-RES", id: d.id, ok: false };
+    try {
+      scanStorages();
+      if (!bestToken()) {
+        reply.error = "TOKEN_KOSONG";
+        reply.pesan = "Belum login di tab AP2T (atau token belum tertangkap — lakukan 1 pencarian apa pun).";
+      } else if (d.cmd === "count" || d.cmd === "page") {
+        var page = d.cmd === "count" ? 0 : (d.page || 0);
+        var size = d.cmd === "count" ? 1 : (d.size || 1000);
+        var res = await fetch(location.origin + API_PATH, {
+          method: "POST",
+          headers: {
+            accept: "application/json",
+            "content-type": "application/json",
+            authorization: "Bearer " + bestToken(),
+          },
+          credentials: "include",
+          body: JSON.stringify(buildBody(d.filter, page, size)),
+        });
+        if (res.status === 401 || res.status === 403) {
+          reply.error = "TOKEN_EXPIRED";
+          reply.pesan = "Token AP2T kedaluwarsa — login ulang di tab AP2T, lalu jalankan lagi di aplikasi.";
+        } else if (!res.ok) {
+          reply.error = "HTTP " + res.status;
+          reply.pesan = "Server AP2T menjawab HTTP " + res.status + ".";
+        } else {
+          var j = await res.json();
+          var dd = j && j.data;
+          reply.ok = true;
+          reply.totalItems = (dd && dd.totalItems) || 0;
+          if (d.cmd === "page") reply.rows = (dd && Array.isArray(dd.data)) ? dd.data : [];
+        }
+      } else {
+        reply.error = "PERINTAH_TAK_DIKENAL";
+      }
+    } catch (e) {
+      reply.error = "GAGAL";
+      reply.pesan = String((e && e.message) || e).slice(0, 200);
+    }
+    try { window.opener.postMessage(reply, ev.origin); } catch (e) {}
+  }
+
+  if (typeof window !== "undefined" && typeof location !== "undefined" &&
+      /(^|\.)pln\.co\.id$/i.test(location.hostname || "") &&
+      (window.opener || /eb-bridge/i.test(String(location.hash || "")))) {
+    window.addEventListener("message", ebHandle);
+    onTokenCbs.push(function () { try { ebHello(); } catch (e) {} });
+    setInterval(ebHello, 3000);
+    window.addEventListener("beforeunload", function () {
+      try { window.opener.postMessage({ type: "EB-BYE" }, "*"); } catch (e) {}
+    });
+  }
+
   /* ================= init ================= */
   if (typeof location !== "undefined" && /(^|\.)pln\.co\.id$/i.test(location.hostname || "")) {
     if (typeof localStorage !== "undefined") loadState();
@@ -1344,7 +1432,7 @@
   /* API internal (untuk pengujian) */
   if (typeof window !== "undefined") {
     window.__AP2T_DL__ = {
-      version: "1.6",
+      version: "1.7",
       downloadAll: downloadAll,
       flattenRs: flattenRs,
       buildCSV: buildCSV,
