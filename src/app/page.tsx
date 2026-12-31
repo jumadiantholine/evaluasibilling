@@ -15,8 +15,10 @@ import {
   Filter,
   ListChecks,
   Loader2,
+  MessageSquare,
   RefreshCw,
   Search,
+  Send,
   Sigma,
   Trash2,
   UploadCloud,
@@ -29,10 +31,24 @@ import * as XLSX from "xlsx";
 
 /* ============================================================
    CEK DPM · Evaluasi Billing — UP3 Banyuwangi
-   - Tampilan MINIMALIS: satu menu upload (Sorek/DPM otomatis),
-     rekap Sorek ringkas, riwayat upload ringkas + HAPUS DATA
+   - MENU UTAMA: Ceklis Evaluasi · Rekap & Riwayat · Pesan ·
+     Unggah Data (paling bawah)
+   - SEMUA STAN DIAMBIL: LWBP (evaluasi utama — pelanggan 1 FASA
+     dulu), WBP dan KVARH (tampil di kolom sendiri; pelanggan
+     3 FASA terdeteksi dari meter kVArh)
+   - Format BARU didukung: OLAP "Monitoring Billing Detail"
+     (86 kolom, THBLREK, semua stan LWBP/WBP/KVARH, DLPD, MSG)
+   - MENU PESAN/MESSAGE: papan pesan internal (API /api/pesan)
+   - Tampilan MINIMALIS: satu menu upload (Sorek/DPM otomatis atau
+     pilih manual — file OLAP yang sama bisa jadi SOREK periode
+     LALU atau DPM periode INI), rekap Sorek ringkas, riwayat
+     upload ringkas + HAPUS DATA
    - CEKLIS EVALUASI: rumus persis Excel CEK DPM F2 (DAYA LALU
      dari Sorek), data SEMUA ditampilkan (ganda pakai satu)
+   - Periode perbandingan CEKLIS dibatasi 3 BULAN SAJA:
+     BULAN LALU, BULAN INI, BULAN DEPAN (bergulir otomatis
+     mengikuti tanggal); unggah data menyediakan BULAN DEPAN
+     agar DPM periode depan tetap bisa masuk
    - Angka ringkasan (BENAR/TERBALIK/PD/GAMET…) BISA DIKLIK →
      tabel menampilkan detailnya, termasuk NAIK/TURUN 500 KWH
    - Filter kolom CEK STAN LALU s.d. kolom paling kanan:
@@ -75,6 +91,23 @@ function monthOptions(): MonthOpt[] {
     }
   }
   return out;
+}
+
+type MonthOpt3 = { value: string; label: string; tag: string };
+
+/* PERBANDINGAN CEKLIS EVALUASI: hanya 3 bulan saja — BULAN LALU,
+   BULAN INI, BULAN DEPAN (bergulir mengikuti tanggal hari ini). */
+function monthOptions3(): MonthOpt3[] {
+  const now = new Date();
+  const tags = ["BULAN LALU", "BULAN INI", "BULAN DEPAN"];
+  return [-1, 0, 1].map((d, i) => {
+    const t = new Date(now.getFullYear(), now.getMonth() + d, 1);
+    return {
+      value: `${t.getFullYear()}${String(t.getMonth() + 1).padStart(2, "0")}`,
+      label: `${BULAN[t.getMonth()]} ${t.getFullYear()}`,
+      tag: tags[i],
+    };
+  });
 }
 
 function blthLabel(v: string): string {
@@ -133,12 +166,47 @@ type HistoryRow = {
 
 type Phase = "idle" | "uploading" | "done" | "error";
 
+type MenuKey = "ceklis" | "data" | "pesan" | "unggah";
+
+type JenisPilih = "otomatis" | "SOREK" | "DPM";
+
 type SorekRekap = {
   blth: string;
   baris: number;
   files: number;
   terakhir: string;
 };
+
+/* ---------- pesan / message (menu Pesan) ---------- */
+
+type PesanItem = {
+  id: number;
+  nama: string;
+  unit: string;
+  kategori: string;
+  isi: string;
+  periode: string;
+  waktu: string;
+};
+
+const PESAN_KATEGORI = ["INFO", "URGENT", "TUGAS", "LAPORAN", "ARAHAN"] as const;
+
+const PESAN_KATEGORI_WARNA: Record<string, string> = {
+  INFO: "bg-sky-100 text-sky-700 ring-1 ring-sky-200",
+  URGENT: "bg-red-100 text-red-700 ring-1 ring-red-200",
+  TUGAS: "bg-amber-100 text-amber-700 ring-1 ring-amber-200",
+  LAPORAN: "bg-emerald-100 text-emerald-700 ring-1 ring-emerald-200",
+  ARAHAN: "bg-violet-100 text-violet-700 ring-1 ring-violet-200",
+};
+
+const UNIT_OPT = [
+  "UP3 BANYUWANGI",
+  "ULP 51670",
+  "ULP 51671",
+  "ULP 51672",
+  "ULP 51673",
+  "ULP 51675",
+];
 
 /* ---------- ceklis evaluasi (rumus CEK DPM F2) ---------- */
 
@@ -147,13 +215,21 @@ type CeklisRow = {
   nama: string;
   unitup: string;
   tarif: string;
+  fasa: string; // "1 FASA" / "3 FASA"
   daya: number;
   fk: number;
-  stanLalu: number;
-  stanCabut: number;
-  stanPasang: number;
-  stanIni: number;
+  stanLalu: number; // LWBP
+  stanCabut: number; // LWBP
+  stanPasang: number; // LWBP
+  stanIni: number; // LWBP
   kwh: number;
+  stanWbpLalu: number;
+  stanWbpIni: number;
+  kwhWbp: number;
+  stanKvarhLalu: number;
+  stanKvarhIni: number;
+  pemkvarh: number;
+  msg: string;
   kwhEmin: number;
   kwhIni: number;
   dlpdLm: string;
@@ -183,19 +259,27 @@ type CekColDef = {
 };
 
 /* Kolom CEK STAN LALU sampai paling kanan semuanya ber-filter;
-   UNITUP/TARIF/DLPD LM/DLPD tetap ber-filter AutoFilter. */
+   UNITUP/TARIF/FASA/DLPD LM/DLPD tetap ber-filter AutoFilter.
+   Semua stan diambil: LWBP (evaluasi) + WBP + KVARH (informasi). */
 const CEK_TABLE: CekColDef[] = [
   { k: "idpel", label: "IDPEL", t: "txt", w: 104 },
   { k: "nama", label: "NAMA", t: "txt", w: 168 },
   { k: "unitup", label: "UNITUP", t: "txt", f: "vals", w: 88 },
   { k: "tarif", label: "TARIF", t: "txt", f: "vals", w: 64 },
+  { k: "fasa", label: "FASA", t: "txt", f: "vals", w: 66 },
   { k: "daya", label: "DAYA", t: "num", w: 64 },
   { k: "fk", label: "FKMKWH", t: "num", w: 64 },
-  { k: "stanLalu", label: "STAN LALU", t: "num", w: 76 },
-  { k: "stanCabut", label: "STAN CABUT", t: "num", w: 76 },
-  { k: "stanPasang", label: "STAN PASANG", t: "num", w: 76 },
-  { k: "stanIni", label: "STAN INI", t: "num", w: 76 },
-  { k: "kwh", label: "KWH", t: "num", w: 84 },
+  { k: "stanLalu", label: "STAN LALU LWBP", t: "num", f: "range", w: 88 },
+  { k: "stanCabut", label: "STAN CABUT LWBP", t: "num", f: "range", w: 88 },
+  { k: "stanPasang", label: "STAN PASANG LWBP", t: "num", f: "range", w: 92 },
+  { k: "stanIni", label: "STAN INI LWBP", t: "num", f: "range", w: 88 },
+  { k: "kwh", label: "KWH PAKAI", t: "num", f: "range", w: 84 },
+  { k: "stanWbpLalu", label: "STAN LALU WBP", t: "num", f: "range", w: 88 },
+  { k: "stanWbpIni", label: "STAN INI WBP", t: "num", f: "range", w: 84 },
+  { k: "kwhWbp", label: "KWH WBP", t: "num", f: "range", w: 70 },
+  { k: "stanKvarhLalu", label: "STAN LALU KVARH", t: "num", f: "range", w: 92 },
+  { k: "stanKvarhIni", label: "STAN INI KVARH", t: "num", f: "range", w: 88 },
+  { k: "pemkvarh", label: "KVARH PAKAI", t: "num", f: "range", w: 84 },
   { k: "kwhEmin", label: "KWH EMIN", t: "num", w: 84 },
   { k: "kwhIni", label: "KWH INI", t: "num", w: 84 },
   { k: "dlpdLm", label: "DLPD LM", t: "txt", f: "vals", w: 130 },
@@ -212,6 +296,7 @@ const CEK_TABLE: CekColDef[] = [
   { k: "pdBongkar", label: "PD BONGKAR PASANG", t: "num", f: "range", w: 80 },
   { k: "stanGamet", label: "STAN PASANG GAMET TIDAK 0", t: "status", f: "vals", w: 76 },
   { k: "pecahanVsIni", label: "PECAHAN VS INI", t: "status", f: "vals", w: 76 },
+  { k: "msg", label: "MSG", t: "txt", f: "vals", w: 56 },
 ];
 
 const CEK_LABEL: Partial<Record<keyof CeklisRow, string>> = Object.fromEntries(
@@ -226,7 +311,8 @@ const CEK_LEBAR_TOTAL = CEK_TABLE.reduce((a, c) => a + (c.w ?? 0), 0);
 type CekStatusKey =
   | "BENAR" | "TERBALIK" | "PD" | "GAMET" | "GAMET0" | "VSINI" | "SOREK0"
   | "NAIK500" | "TURUN500"
-  | "PECAHANLM" | "SELAINPD" | "SELAINGAMET" | "MUNDUR";
+  | "PECAHANLM" | "SELAINPD" | "SELAINGAMET" | "MUNDUR"
+  | "FASA1" | "FASA3" | "MSGA";
 
 /* DLPD mengandung kata kunci (huruf besar/kecil diabaikan) */
 function dlpdPecahanLm(r: CeklisRow): boolean {
@@ -285,6 +371,13 @@ function cekCocokStatus(r: CeklisRow, f: CekStatusKey): boolean {
       return dlpdPecahan(r) && r.cekStan === "TERBALIK" && r.cekPecahan !== "GAMET";
     case "MUNDUR":
       return dlpdMundur(r);
+    /* fasa + msg (format OLAP Monitoring Billing Detail) */
+    case "FASA1":
+      return r.fasa === "1 FASA";
+    case "FASA3":
+      return r.fasa === "3 FASA";
+    case "MSGA":
+      return r.msg !== "" && r.msg !== "0";
   }
 }
 
@@ -344,7 +437,12 @@ function nilaiBanding(
 
 /* ---------- upload anti-gagal: baca Excel di browser ---------- */
 
-const ALIAS: Record<string, string> = { BTH: "BLTH", TARIP: "TARIF", THBLREK: "BLTH" };
+const ALIAS: Record<string, string> = {
+  BTH: "BLTH",
+  TARIP: "TARIF",
+  THBLREK: "BLTH", // OLAP Monitoring Billing Detail
+  FAKM: "FKMKWH", // faktor kali meter pada format OLAP
+};
 
 function norm(v: unknown): string {
   return String(v ?? "").trim().toUpperCase();
@@ -535,6 +633,16 @@ function StatusPill({ v }: { v: string }) {
 
 export default function HomePage() {
   const months = useMemo(monthOptions, []);
+  /* 3 bulan untuk PERBANDINGAN CEKLIS: lalu · ini · depan */
+  const months3 = useMemo(monthOptions3, []);
+  /* daftar unggah: 24 bulan ke belakang + BULAN DEPAN paling atas
+     (agar DPM periode depan bisa diunggah manual bila perlu) */
+  const monthsUp = useMemo(() => {
+    const dp = months3[2];
+    return dp && !months.some((m) => m.value === dp.value)
+      ? [{ value: dp.value, label: `BULAN DEPAN — ${dp.label}` }, ...months]
+      : months;
+  }, [months, months3]);
   const [blth, setBlth] = useState<string>(months[0]?.value ?? "");
   const [file, setFile] = useState<File | null>(null);
   const [phase, setPhase] = useState<Phase>("idle");
@@ -553,13 +661,14 @@ export default function HomePage() {
   const [dpmBaris, setDpmBaris] = useState(0);
   const [sorekRekap, setSorekRekap] = useState<SorekRekap[]>([]);
 
-  /* ---- ceklis evaluasi ---- */
-  const [cekLalu, setCekLalu] = useState<string>(months[1]?.value ?? "");
-  const [cekIni, setCekIni] = useState<string>(months[0]?.value ?? "");
+  /* ---- ceklis evaluasi (default: LALU = bulan lalu, INI = bulan ini) ---- */
+  const [cekLalu, setCekLalu] = useState<string>(months3[0]?.value ?? "");
+  const [cekIni, setCekIni] = useState<string>(months3[1]?.value ?? "");
   const [cekRows, setCekRows] = useState<CeklisRow[]>([]);
   const [cekRing, setCekRing] = useState({
     total: 0, benar: 0, terbalik: 0, pd: 0, gamet: 0,
     gametSalah: 0, vsIniSalah: 0, tanpaSorek: 0,
+    fasa1: 0, fasa3: 0, wbp: 0, kvarh: 0, msg: 0,
   });
   const [cekSumber, setCekSumber] = useState<{
     dpmIni: number; dpmUnik: number; sorekLalu: number; duplikat: number;
@@ -581,6 +690,22 @@ export default function HomePage() {
   /* ---- riwayat ringkas + hapus data ---- */
   const [riwayatBuka, setRiwayatBuka] = useState(false);
   const [hapusSibuk, setHapusSibuk] = useState(false);
+
+  /* ---- menu utama + jenis unggah ---- */
+  const [menu, setMenu] = useState<MenuKey>("ceklis");
+  const [jenisPilih, setJenisPilih] = useState<JenisPilih>("otomatis");
+
+  /* ---- pesan / message board ---- */
+  const [pesanList, setPesanList] = useState<PesanItem[]>([]);
+  const [pesanLoading, setPesanLoading] = useState(false);
+  const [pesanError, setPesanError] = useState<string | null>(null);
+  const [pesanNama, setPesanNama] = useState("");
+  const [pesanUnit, setPesanUnit] = useState("UP3 BANYUWANGI");
+  const [pesanKategori, setPesanKategori] = useState<string>("INFO");
+  const [pesanIsi, setPesanIsi] = useState("");
+  const [pesanPeriode, setPesanPeriode] = useState("");
+  const [pesanKirim, setPesanKirim] = useState(false);
+  const [pesanHapus, setPesanHapus] = useState<number | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -631,6 +756,103 @@ export default function HomePage() {
     refreshRows();
   }, [refreshRows]);
 
+  /* ambil daftar pesan (menu Pesan) */
+  const refreshPesan = useCallback(async () => {
+    setPesanLoading(true);
+    try {
+      const res = await fetch("/api/pesan", { cache: "no-store" });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        data?: PesanItem[];
+        error?: string;
+      };
+      if (json.ok === false && json.error) setPesanError(json.error);
+      else setPesanError(null);
+      setPesanList(json.data ?? []);
+    } catch {
+      setPesanError("Tidak dapat menghubungi server saat memuat pesan.");
+    } finally {
+      setPesanLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshPesan();
+  }, [refreshPesan]);
+
+  /* ingat nama pengirim pesan terakhir */
+  useEffect(() => {
+    try {
+      const v = localStorage.getItem("pesan-nama");
+      if (v) setPesanNama(v);
+    } catch {
+      /* abaikan */
+    }
+  }, []);
+
+  /* kirim pesan baru */
+  async function kirimPesan() {
+    if (pesanKirim) return;
+    if (pesanNama.trim().length < 2) {
+      toast.error("Nama pengirim minimal 2 huruf.");
+      return;
+    }
+    if (pesanIsi.trim().length < 2) {
+      toast.error("Isi pesan masih kosong.");
+      return;
+    }
+    setPesanKirim(true);
+    try {
+      const res = await fetch("/api/pesan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          nama: pesanNama,
+          unit: pesanUnit,
+          kategori: pesanKategori,
+          isi: pesanIsi,
+          periode: pesanPeriode,
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!json.ok) throw new Error(json.error ?? "Gagal mengirim pesan.");
+      setPesanIsi("");
+      try {
+        localStorage.setItem("pesan-nama", pesanNama);
+      } catch {
+        /* abaikan */
+      }
+      toast.success("Pesan terkirim");
+      await refreshPesan();
+    } catch (e) {
+      toast.error("Gagal mengirim pesan", {
+        description: e instanceof Error ? e.message.slice(0, 160) : "",
+      });
+    } finally {
+      setPesanKirim(false);
+    }
+  }
+
+  /* hapus satu pesan */
+  async function hapusPesan(id: number) {
+    if (pesanHapus !== null) return;
+    if (!confirm("Hapus pesan ini?")) return;
+    setPesanHapus(id);
+    try {
+      const res = await fetch(`/api/pesan?id=${id}`, { method: "DELETE" });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!json.ok) throw new Error(json.error ?? "Gagal menghapus pesan.");
+      toast.success("Pesan dihapus");
+      await refreshPesan();
+    } catch (e) {
+      toast.error("Gagal menghapus pesan", {
+        description: e instanceof Error ? e.message.slice(0, 140) : "",
+      });
+    } finally {
+      setPesanHapus(null);
+    }
+  }
+
   const siap = blth !== "";
   const locked = phase === "uploading";
 
@@ -653,11 +875,18 @@ export default function HomePage() {
     try {
       const sheets = await parseExcelSheets(file);
 
+      /* jenis tiap sheet: pilihan manual menimpa deteksi otomatis —
+         file OLAP Monitoring Billing Detail memuat JAMNYALA+PEMKWH
+         sehingga otomatis terdeteksi SOREK; bila file itu dipakai
+         sebagai DPM periode INI, pengguna memilih "DPM" */
+      const jenisSheet = (s: ParsedSheet): string =>
+        jenisPilih === "otomatis" ? deteksiJenis(s.headers) : jenisPilih;
+
       /* validasi per sheet: jenis harus dikenali */
       const valid: ParsedSheet[] = [];
       const ditolak: string[] = [];
       for (const s of sheets) {
-        if (deteksiJenis(s.headers)) valid.push(s);
+        if (jenisSheet(s)) valid.push(s);
         else ditolak.push(s.sheet);
       }
       if (valid.length === 0) {
@@ -671,7 +900,7 @@ export default function HomePage() {
       const CHUNK = typeof CompressionStream !== "undefined" ? 25000 : 6000;
       const plan: Array<{ s: ParsedSheet; jenis: string; blthSheet: string; nBagian: number }> = [];
       for (const s of valid) {
-        const jenis = deteksiJenis(s.headers);
+        const jenis = jenisSheet(s);
         const blthSheet = dominantBlth(s.rows) ?? blth;
         const nBagian = Math.max(1, Math.ceil(s.rows.length / CHUNK));
         plan.push({ s, jenis, blthSheet, nBagian });
@@ -695,7 +924,7 @@ export default function HomePage() {
         /* peringatan kualitas data (tidak menggagalkan) */
         const issues: string[] = [];
         if (blthSheet !== blth) {
-          issues.push(`BLTH data terbaca ${blthSheet} — yang dipakai: ${blthSheet}.`);
+          issues.push(`BLTH dipakai dari isi data: ${blthSheet} (pilihan Anda: ${blth}).`);
         }
         const kosong = s.rows.filter(
           (r) => String(r["IDPEL"] ?? "").trim() === ""
@@ -710,6 +939,18 @@ export default function HomePage() {
         }
         if (dup > 0) issues.push(`${dup} baris IDPEL duplikat — satu saja dipakai.`);
 
+        /* catatan format OLAP Monitoring Billing Detail (86 kolom,
+           semua stan LWBP/WBP/KVARH) */
+        const setH = new Set(s.headers.map(norm));
+        if (setH.has("JAMNYALA") && setH.has("SAHKVARH")) {
+          issues.push(
+            `Format OLAP Monitoring Billing Detail — semua stan LWBP/WBP/KVARH tersimpan (jenis ${jenis})` +
+              (jenis === "SOREK"
+                ? ". Untuk memakainya sebagai DPM periode INI, unggah ulang dengan jenis \u201CDPM \u2014 periode INI\u201D."
+                : ".")
+          );
+        }
+
         let terkirim = 0;
         for (let i = 0; i < nBagian; i++) {
           const bagian = s.rows.slice(i * CHUNK, (i + 1) * CHUNK);
@@ -723,6 +964,7 @@ export default function HomePage() {
             chunkIndex: i,
             totalChunks: nBagian,
             uploadGroup,
+            jenisPaksa: jenisPilih === "otomatis" ? undefined : jenisPilih,
           };
           const bytes = new TextEncoder().encode(JSON.stringify(payload));
           const gz = await gzipU8(bytes);
@@ -821,6 +1063,7 @@ export default function HomePage() {
           json.ringkasan ?? {
             total: (json.rows ?? []).length, benar: 0, terbalik: 0, pd: 0,
             gamet: 0, gametSalah: 0, vsIniSalah: 0, tanpaSorek: 0,
+            fasa1: 0, fasa3: 0, wbp: 0, kvarh: 0, msg: 0,
           }
         );
         const s = json.sumber ?? null;
@@ -965,6 +1208,7 @@ export default function HomePage() {
     setCekRing({
       total: 0, benar: 0, terbalik: 0, pd: 0, gamet: 0,
       gametSalah: 0, vsIniSalah: 0, tanpaSorek: 0,
+      fasa1: 0, fasa3: 0, wbp: 0, kvarh: 0, msg: 0,
     });
     setCekSumber(null);
     setCekDone(false);
@@ -1270,6 +1514,9 @@ export default function HomePage() {
     { key: "SELAINPD", label: "PECAHAN ≠ PD", n: cekDlpd.selainPd, kelas: "bg-red-100 text-red-700 hover:bg-red-200" },
     { key: "SELAINGAMET", label: "PECAHAN ≠ GAMET", n: cekDlpd.selainGamet, kelas: "bg-red-100 text-red-700 hover:bg-red-200" },
     { key: "MUNDUR", label: "STAND MUNDUR", n: cekDlpd.mundur, kelas: "bg-amber-100 text-amber-700 hover:bg-amber-200" },
+    { key: "FASA1", label: "1 FASA", n: cekRing.fasa1, kelas: "bg-slate-100 text-slate-600 hover:bg-slate-200" },
+    { key: "FASA3", label: "3 FASA", n: cekRing.fasa3, kelas: "bg-indigo-100 text-indigo-700 hover:bg-indigo-200" },
+    { key: "MSGA", label: "MSG ≠ 0", n: cekRing.msg, kelas: "bg-red-100 text-red-700 hover:bg-red-200" },
     { key: "SOREK0", label: "TANPA SOREK", n: cekRing.tanpaSorek, kelas: "bg-slate-100 text-slate-600 hover:bg-slate-200" },
   ];
 
@@ -1298,7 +1545,48 @@ export default function HomePage() {
         </div>
       </header>
 
+      {/* ================= MENU UTAMA ================= */}
+      <nav className="mt-4 flex flex-wrap items-center gap-1.5 rounded-2xl border border-slate-200/80 bg-white/90 p-1.5 shadow-sm shadow-slate-900/5 backdrop-blur">
+        {([
+          { key: "ceklis", label: "Ceklis Evaluasi", icon: Sigma },
+          { key: "data", label: "Rekap & Riwayat", icon: Database },
+          { key: "pesan", label: "Pesan", icon: MessageSquare },
+          { key: "unggah", label: "Unggah Data", icon: UploadCloud },
+        ] as Array<{ key: MenuKey; label: string; icon: React.ComponentType<{ className?: string }> }>).map(
+          (m) => {
+            const aktif = menu === m.key;
+            return (
+              <button
+                key={m.key}
+                type="button"
+                onClick={() => setMenu(m.key)}
+                className={
+                  "flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold transition " +
+                  (aktif
+                    ? "bg-slate-900 text-white shadow-md shadow-slate-900/20"
+                    : "text-slate-600 hover:bg-slate-100")
+                }
+              >
+                <m.icon className="h-3.5 w-3.5" />
+                {m.label}
+                {m.key === "pesan" && pesanList.length > 0 && (
+                  <span
+                    className={
+                      "ml-0.5 rounded-full px-1.5 py-0.5 text-[9px] font-extrabold leading-none " +
+                      (aktif ? "bg-white text-slate-900" : "bg-red-600 text-white")
+                    }
+                  >
+                    {pesanList.length}
+                  </span>
+                )}
+              </button>
+            );
+          }
+        )}
+      </nav>
+
       {/* ================= CEKLIS EVALUASI ================= */}
+      {menu === "ceklis" && (
       <section className="mt-4 rounded-2xl border border-slate-200/80 bg-white/90 p-4 shadow-sm shadow-slate-900/5 backdrop-blur sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
@@ -1310,7 +1598,7 @@ export default function HomePage() {
                 Ceklis Evaluasi
               </h3>
               <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                Rumus CEK DPM F2 · Sorek lalu vs DPM ini
+                Rumus CEK DPM F2 · Sorek lalu vs DPM ini · 3 bulan: lalu · ini · depan
               </p>
             </div>
           </div>
@@ -1323,11 +1611,11 @@ export default function HomePage() {
               value={cekLalu}
               onChange={(e) => setCekLalu(e.target.value)}
               className="appearance-none rounded-xl border-2 border-slate-200 bg-slate-50 px-3 py-2 pr-7 text-xs font-bold text-slate-800 outline-none transition focus:border-slate-500 focus:bg-white"
-              title="Periode LALU (Sorek)"
+              title="Periode LALU (Sorek) — pilihan terbatas 3 bulan: bulan lalu / bulan ini / bulan depan"
             >
-              {months.map((m) => (
+              {months3.map((m) => (
                 <option key={m.value} value={m.value}>
-                  LALU · {m.label}
+                  {m.tag} · {m.label}
                 </option>
               ))}
             </select>
@@ -1338,11 +1626,11 @@ export default function HomePage() {
               value={cekIni}
               onChange={(e) => setCekIni(e.target.value)}
               className="appearance-none rounded-xl border-2 border-slate-200 bg-slate-50 px-3 py-2 pr-7 text-xs font-bold text-slate-800 outline-none transition focus:border-slate-500 focus:bg-white"
-              title="Periode INI (DPM)"
+              title="Periode INI (DPM) — pilihan terbatas 3 bulan: bulan lalu / bulan ini / bulan depan"
             >
-              {months.map((m) => (
+              {months3.map((m) => (
                 <option key={m.value} value={m.value}>
-                  INI · {m.label}
+                  {m.tag} · {m.label}
                 </option>
               ))}
             </select>
@@ -1849,8 +2137,10 @@ export default function HomePage() {
           </>
         )}
       </section>
+      )}
 
-      {/* ================= STATISTIK (chip ringkas) ================= */}
+      {/* ================= STATISTIK + REKAP + RIWAYAT ================= */}
+      {menu === "data" && (<>
       <section className="mt-4 grid grid-cols-2 gap-3 xl:grid-cols-4">
         <StatChip
           icon={CheckCircle2}
@@ -2053,8 +2343,191 @@ export default function HomePage() {
           </button>
         )}
       </section>
+      </>)}
+
+      {/* ================= PESAN / MESSAGE ================= */}
+      {menu === "pesan" && (
+      <section className="mt-4 rounded-2xl border border-slate-200/80 bg-white/90 p-4 shadow-sm shadow-slate-900/5 backdrop-blur sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-sky-500 text-white shadow-md shadow-blue-600/25">
+              <MessageSquare className="h-4 w-4" />
+            </span>
+            <div className="leading-tight">
+              <h3 className="text-sm font-extrabold tracking-tight text-slate-900">Pesan / Message</h3>
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                Koordinasi tim evaluasi billing — tersimpan di server
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={refreshPesan}
+            title="Muat ulang pesan"
+            className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50"
+          >
+            <RefreshCw className={"h-3.5 w-3.5 " + (pesanLoading ? "animate-spin" : "")} />
+            Muat ulang
+          </button>
+        </div>
+
+        {/* form kirim pesan */}
+        <div className="mt-3 rounded-xl bg-slate-50 p-3 ring-1 ring-slate-200">
+          <div className="flex flex-wrap gap-2">
+            <input
+              value={pesanNama}
+              onChange={(e) => setPesanNama(e.target.value)}
+              placeholder="Nama pengirim (mis. ABDUL — Petugas)"
+              maxLength={60}
+              className="w-56 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-bold text-slate-800 outline-none transition focus:border-slate-400"
+            />
+            <input
+              value={pesanUnit}
+              onChange={(e) => setPesanUnit(e.target.value)}
+              placeholder="Unit"
+              list="unit-opt"
+              maxLength={40}
+              className="w-44 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-bold text-slate-800 outline-none transition focus:border-slate-400"
+            />
+            <datalist id="unit-opt">
+              {UNIT_OPT.map((u) => (
+                <option key={u} value={u} />
+              ))}
+            </datalist>
+            <div className="flex flex-wrap gap-1">
+              {PESAN_KATEGORI.map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setPesanKategori(k)}
+                  className={
+                    "rounded-lg px-2.5 py-2 text-[10px] font-extrabold transition " +
+                    (pesanKategori === k
+                      ? PESAN_KATEGORI_WARNA[k]
+                      : "bg-white text-slate-500 ring-1 ring-slate-200 hover:bg-slate-100")
+                  }
+                >
+                  {k}
+                </button>
+              ))}
+            </div>
+            <div className="relative">
+              <select
+                value={pesanPeriode}
+                onChange={(e) => setPesanPeriode(e.target.value)}
+                className="appearance-none rounded-lg border border-slate-200 bg-white px-2.5 py-2 pr-7 text-xs font-bold text-slate-700 outline-none transition focus:border-slate-400"
+                title="Periode terkait (opsional)"
+              >
+                <option value="">Umum (tanpa periode)</option>
+                {months.map((m) => (
+                  <option key={m.value} value={m.value}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            </div>
+          </div>
+          <div className="mt-2 flex items-end gap-2">
+            <textarea
+              value={pesanIsi}
+              onChange={(e) => setPesanIsi(e.target.value)}
+              placeholder="Tulis pesan / arahan / laporan untuk tim evaluasi billing…"
+              rows={3}
+              maxLength={1500}
+              className="min-w-[240px] flex-1 resize-y rounded-lg border border-slate-200 px-2.5 py-2 text-xs leading-relaxed text-slate-700 outline-none transition focus:border-slate-400"
+            />
+            <button
+              type="button"
+              onClick={kirimPesan}
+              disabled={pesanKirim}
+              className="flex h-[42px] shrink-0 items-center gap-1.5 rounded-lg bg-gradient-to-r from-blue-600 to-sky-500 px-4 text-xs font-extrabold text-white shadow-lg shadow-blue-600/25 transition hover:from-blue-700 hover:to-sky-600 disabled:cursor-not-allowed disabled:from-slate-300 disabled:to-slate-300 disabled:shadow-none"
+            >
+              {pesanKirim ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+              Kirim
+            </button>
+          </div>
+          <p className="mt-1.5 text-[10px] font-semibold text-slate-400">
+            Pesan terlihat oleh semua pengguna aplikasi. Nama pengirim tersimpan di perangkat ini.
+          </p>
+        </div>
+
+        {pesanError && (
+          <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
+            {pesanError}
+          </p>
+        )}
+
+        {/* daftar pesan */}
+        {pesanLoading && pesanList.length === 0 ? (
+          <div className="mt-3 space-y-2">
+            {[1, 2, 3].map((i) => (
+              <div key={i} className="h-12 animate-pulse rounded-xl bg-slate-100" />
+            ))}
+          </div>
+        ) : pesanList.length === 0 ? (
+          <div className="mt-3 flex items-center justify-center gap-2 rounded-xl bg-slate-50 py-8 ring-1 ring-slate-200">
+            <MessageSquare className="h-5 w-5 text-slate-300" />
+            <p className="text-xs font-bold text-slate-400">Belum ada pesan — kirim pesan pertama</p>
+          </div>
+        ) : (
+          <div className="mt-3 grid gap-2 md:grid-cols-2">
+            {pesanList.map((p) => (
+              <div
+                key={p.id}
+                className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm transition hover:shadow-md"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <span
+                      className={
+                        "rounded-md px-1.5 py-0.5 text-[9px] font-extrabold " +
+                        (PESAN_KATEGORI_WARNA[p.kategori] ?? PESAN_KATEGORI_WARNA.INFO)
+                      }
+                    >
+                      {p.kategori}
+                    </span>
+                    <p className="truncate text-xs font-extrabold text-slate-800">
+                      {p.nama || "Tanpa nama"}
+                    </p>
+                    <span className="text-[10px] font-semibold text-slate-400">· {p.unit}</span>
+                    {p.periode && (
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[9px] font-bold text-slate-500">
+                        {blthLabel(p.periode)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <span className="whitespace-nowrap text-[9px] font-semibold text-slate-400">
+                      {p.waktu ? waktuFmt.format(new Date(p.waktu)) : ""}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => hapusPesan(p.id)}
+                      disabled={pesanHapus !== null}
+                      title="Hapus pesan"
+                      className="rounded-lg p-1 text-slate-300 transition hover:bg-red-50 hover:text-red-600 disabled:opacity-40"
+                    >
+                      {pesanHapus === p.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+                <p className="mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-slate-700">
+                  {p.isi}
+                </p>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+      )}
 
       {/* ================= UPLOAD (minimalis, satu baris) ================= */}
+      {menu === "unggah" && (
       <section className="mt-4 rounded-2xl border border-slate-200/80 bg-white/90 p-4 shadow-sm shadow-slate-900/5 backdrop-blur sm:p-5">
         <div className="flex flex-wrap items-center gap-2">
           <span className="mr-1 flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-sky-500 text-white shadow-md shadow-blue-600/25">
@@ -2062,7 +2535,7 @@ export default function HomePage() {
           </span>
           <div className="mr-2 leading-tight">
             <p className="text-sm font-extrabold tracking-tight text-slate-900">Unggah Data</p>
-            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Sorek / DPM — jenis dikenali otomatis</p>
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Sorek / DPM / OLAP — otomatis atau pilih manual</p>
           </div>
 
           {/* BLTH */}
@@ -2074,7 +2547,7 @@ export default function HomePage() {
               onChange={(e) => setBlth(e.target.value)}
               className="w-full appearance-none rounded-xl border-2 border-slate-200 bg-slate-50 py-2.5 pl-9 pr-8 text-xs font-bold text-slate-800 outline-none transition focus:border-slate-500 focus:bg-white disabled:cursor-not-allowed"
             >
-              {months.map((m) => (
+              {monthsUp.map((m) => (
                 <option key={m.value} value={m.value}>
                   {m.label}
                 </option>
@@ -2083,7 +2556,23 @@ export default function HomePage() {
             <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           </div>
 
-          {/* area file: klik / tarik */}
+          {/* JENIS: otomatis, atau pilih manual (file OLAP dipakai sebagai
+              SOREK periode LALU atau DPM periode INI) */}
+          <div className="relative w-56">
+            <Filter className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <select
+              value={jenisPilih}
+              disabled={locked}
+              onChange={(e) => setJenisPilih(e.target.value as JenisPilih)}
+              className="w-full appearance-none rounded-xl border-2 border-slate-200 bg-slate-50 py-2.5 pl-9 pr-8 text-xs font-bold text-slate-800 outline-none transition focus:border-slate-500 focus:bg-white disabled:cursor-not-allowed"
+              title="Jenis data — file OLAP Monitoring Billing Detail bisa dipakai sebagai SOREK (periode lalu) atau DPM (periode ini)"
+            >
+              <option value="otomatis">Jenis: Otomatis</option>
+              <option value="SOREK">SOREK — periode LALU</option>
+              <option value="DPM">DPM — periode INI</option>
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          </div>
           <div
             role="button"
             tabIndex={0}
@@ -2140,7 +2629,7 @@ export default function HomePage() {
             ) : (
               <>
                 <UploadCloud className="h-4 w-4 shrink-0" />
-                <span>Tarik file Excel ke sini / klik memilih (Sorek / DPM otomatis)</span>
+                <span>Tarik file Excel ke sini / klik memilih (Sorek / DPM / OLAP)</span>
               </>
             )}
           </div>
@@ -2174,7 +2663,50 @@ export default function HomePage() {
             <FileDown className="h-3.5 w-3.5 text-emerald-600" />
             Template Sorek
           </a>
+
+          {/* contoh format DPM/OLAP (Monitoring Billing Detail, 86 kolom,
+              semua stan LWBP + WBP + KVARH) */}
+          <a
+            href="/templates/contoh-dpm-olap.xlsx"
+            download
+            className="flex h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 px-3 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50"
+          >
+            <FileDown className="h-3.5 w-3.5 text-sky-600" />
+            Contoh DPM/OLAP
+          </a>
         </div>
+
+        {/* panduan format file yang didukung */}
+        <details className="mt-3 rounded-xl bg-slate-50 ring-1 ring-slate-200">
+          <summary className="cursor-pointer select-none px-3 py-2 text-[11px] font-extrabold text-slate-600">
+            Format file yang didukung — klik untuk melihat
+          </summary>
+          <div className="space-y-1.5 px-3 pb-3 text-[11px] leading-relaxed text-slate-600">
+            <p>
+              <span className="font-extrabold text-emerald-700">SOREK</span> — rekening periode LALU:
+              kolom BLTH/BTH, IDPEL, TARIF, DAYA, JAMNYALA, PEMKWH.
+            </p>
+            <p>
+              <span className="font-extrabold text-sky-700">DPM lama</span> (rek NOP AMR) — kolom BLTH,
+              IDPEL, NOPEL, NAMA, UNITUP, SLALWBP, LWBPCABUT, LWBPPASANG, SAHLWBP, LWBPPAKAI, DLPD.
+            </p>
+            <p>
+              <span className="font-extrabold text-sky-700">Monitoring DPM Detail</span> (56 kolom) —
+              THBLREK, SLALWBP, SAHLWBP_CABUT, SLALWBP_PASANG, SAHLWBP, PEMKWH.
+            </p>
+            <p>
+              <span className="font-extrabold text-blue-700">Monitoring Billing Detail / OLAP</span> (86 kolom) —
+              BARU: hasil download OLAP; memuat SEMUA STAN LWBP + WBP + KVARH
+              (SLALWBP/SAHLWBP, SLAWBP/SAHWBP, SLAKVARH/SAHKVARH), KWHLWBP/KWHWBP, PEMKVARH,
+              DLPD lengkap, MSG, FAKM.
+            </p>
+            <p className="rounded-lg bg-amber-50 px-2.5 py-1.5 font-semibold text-amber-800 ring-1 ring-amber-200">
+              File OLAP memuat JAMNYALA + PEMKWH sehingga otomatis dikenali sebagai SOREK.
+              Bila file itu dipakai sebagai DPM periode INI, pilih “DPM — periode INI” pada pilihan jenis.
+              Pelanggan 1 FASA: stan yang dievaluasi = LWBP (WBP/KVARH tampil sebagai kolom informasi).
+            </p>
+          </div>
+        </details>
 
         {/* progres */}
         {phase === "uploading" && (
@@ -2204,11 +2736,21 @@ export default function HomePage() {
             </p>
             <div className="mt-1 space-y-0.5">
               {(result.sheets ?? []).map((s, i) => (
-                <p key={i} className="text-[10px] font-semibold text-emerald-700">
-                  {s.jenis} · sheet &ldquo;{s.sheet}&rdquo; · BLTH {blthLabel(s.blth)} ·{" "}
-                  {nf.format(s.rowCount)} baris
-                  {s.issues.length > 0 ? ` · ${s.issues.length} catatan` : ""}
-                </p>
+                <div key={i} className="space-y-0.5">
+                  <p className="text-[10px] font-semibold text-emerald-700">
+                    {s.jenis} · sheet &ldquo;{s.sheet}&rdquo; · BLTH {blthLabel(s.blth)} ·{" "}
+                    {nf.format(s.rowCount)} baris
+                    {s.issues.length > 0 ? ` · ${s.issues.length} catatan` : ""}
+                  </p>
+                  {s.issues.slice(0, 4).map((it, ii) => (
+                    <p
+                      key={ii}
+                      className="text-[10px] font-medium leading-relaxed text-emerald-600/90"
+                    >
+                      · {it}
+                    </p>
+                  ))}
+                </div>
               ))}
             </div>
           </div>
@@ -2222,6 +2764,7 @@ export default function HomePage() {
           </div>
         )}
       </section>
+      )}
 
       {/* efek css halaman ini */}
       <style>{`

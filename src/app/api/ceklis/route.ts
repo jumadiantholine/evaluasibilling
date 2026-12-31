@@ -32,13 +32,17 @@ export const maxDuration = 60;
 
    Sumber data:
    - DPM INI : tabel dpm_uploads (jenis DPM, blth = periode INI)
-     Mendukung 2 format DPM:
+     Mendukung 3 format DPM:
      · lama (rek NOP AMR): STAN LALU=SLALWBP, CABUT=LWBPCABUT,
        PASANG=LWBPPASANG, INI=SAHLWBP, KWH=LWBPPAKAI, ada DLPD/DLPD_LM
      · baru (Monitoring DPM Detail): CABUT=SAHLWBP_CABUT,
        PASANG=SLALWBP_PASANG, KWH=PEMKWH; tanpa kolom DLPD →
        diturunkan: cabut/pasang > 0 = J REKENING PECAHAN,
        stan ini < stan lalu = L STAND METER MUNDUR
+     · OLAP (Monitoring Billing Detail, 86 kolom): punya semua stan
+       LWBP + WBP + KVARH (SLAWBP/SAHWBP/SLAKVARH/SAHKVARH), KWHWBP,
+       PEMKVARH, FAKM(→FKMKWH), DLPD lengkap dari OLAP, dan MSG.
+       Semua stan diambil — pelanggan 1 FASA dievaluasi dari stan LWBP.
    - SOREK   : tabel sorek_rows (blth = periode LALU) via RPC
                sorek_lookup(blth, idpels[]) per kelompok 500 IDPEL
    ============================================================ */
@@ -74,13 +78,21 @@ type CeklisRow = {
   nama: string;
   unitup: string;
   tarif: string;
+  fasa: string; // "1 FASA" / "3 FASA" (ada meter kVArh)
   daya: number;
   fk: number;
-  stanLalu: number;
-  stanCabut: number;
-  stanPasang: number;
-  stanIni: number;
+  stanLalu: number; // LWBP
+  stanCabut: number; // LWBP (bongkar)
+  stanPasang: number; // LWBP (pasang meter baru)
+  stanIni: number; // LWBP
   kwh: number;
+  stanWbpLalu: number;
+  stanWbpIni: number;
+  kwhWbp: number;
+  stanKvarhLalu: number;
+  stanKvarhIni: number;
+  pemkvarh: number;
+  msg: string;
   kwhEmin: number;
   kwhIni: number;
   dlpdLm: string;
@@ -147,7 +159,7 @@ export async function GET(req: NextRequest) {
           ok: false,
           rows: [],
           error:
-            "Belum ada data DPM untuk periode INI. Unggah dulu file DPM (rekening NOP AMR) periode ini.",
+            "Belum ada data DPM untuk periode INI. Unggah dulu file DPM periode ini — rek NOP AMR, Monitoring DPM Detail, atau OLAP Monitoring Billing Detail (pilih jenis \"DPM — periode INI\" saat unggah).",
         },
         { status: 400 }
       );
@@ -176,14 +188,29 @@ export async function GET(req: NextRequest) {
     /* ---------- 3. hitung rumus EVALUASI per baris DPM ---------- */
     const rows: CeklisRow[] = [];
     for (const [idpel, r] of dpmMap) {
-      /* kolom sesuai posisi file DPM — format lama (rek NOP AMR) maupun
-         format baru (Monitoring DPM Detail) */
+      /* kolom sesuai posisi file DPM — format lama (rek NOP AMR), format
+         baru (Monitoring DPM Detail), maupun OLAP (Monitoring Billing Detail) */
       const daya = num(r["DAYA"]);
       const kwh = num(r["LWBPPAKAI"] || r["PEMKWH"]); // lama: LWBPPAKAI, baru: PEMKWH
       const stanLalu = num(r["SLALWBP"]);
       const stanCabut = num(r["LWBPCABUT"] || r["SAHLWBP_CABUT"]); // lama / baru
       const stanPasang = num(r["LWBPPASANG"] || r["SLALWBP_PASANG"]); // lama / baru
       const stanIni = num(r["SAHLWBP"]);
+
+      /* stan WBP + KVARH (format OLAP Monitoring Billing Detail);
+         pelanggan 1 FASA nilainya 0 — evaluasi tetap pakai stan LWBP */
+      const stanWbpLalu = num(r["SLAWBP"]);
+      const stanWbpIni = num(r["SAHWBP"]);
+      const kwhWbp = num(r["KWHWBP"]);
+      const stanKvarhLalu = num(r["SLAKVARH"]);
+      const stanKvarhIni = num(r["SAHKVARH"]);
+      const pemkvarh = num(r["PEMKVARH"] || r["KELBKVARH"]);
+      /* 3 FASA bila ada meter kVArh (stan kvarh terisi) */
+      const fasa =
+        stanKvarhIni > 0 || stanKvarhLalu > 0 || num(r["SAHKVARH_CABUT"]) > 0
+          ? "3 FASA"
+          : "1 FASA";
+      const msg = txt(r["MSG"]);
 
       /* DLPD: file lama punya kolomnya; format baru diturunkan dari data */
       let dlpd = txt(r["DLPD"]);
@@ -218,6 +245,7 @@ export async function GET(req: NextRequest) {
         nama: txt(r["NAMA"]),
         unitup: txt(r["UNITUP"]),
         tarif: txt(r["TARIF"] ?? r["TARIP"]),
+        fasa,
         daya,
         fk: num(r["FKMKWH"]),
         stanLalu,
@@ -225,6 +253,13 @@ export async function GET(req: NextRequest) {
         stanPasang,
         stanIni,
         kwh,
+        stanWbpLalu,
+        stanWbpIni,
+        kwhWbp,
+        stanKvarhLalu,
+        stanKvarhIni,
+        pemkvarh,
+        msg,
         kwhEmin,
         kwhIni,
         dlpdLm,
@@ -262,6 +297,11 @@ export async function GET(req: NextRequest) {
       gametSalah: rows.filter((x) => x.stanGamet === "SALAH").length,
       vsIniSalah: rows.filter((x) => x.pecahanVsIni === "SALAH").length,
       tanpaSorek: rows.filter((x) => x.dayaLalu === null).length,
+      fasa1: rows.filter((x) => x.fasa === "1 FASA").length,
+      fasa3: rows.filter((x) => x.fasa === "3 FASA").length,
+      wbp: rows.filter((x) => x.stanWbpLalu > 0 || x.stanWbpIni > 0).length,
+      kvarh: rows.filter((x) => x.stanKvarhLalu > 0 || x.stanKvarhIni > 0).length,
+      msg: rows.filter((x) => x.msg !== "" && x.msg !== "0").length,
     };
 
     return NextResponse.json({
@@ -279,6 +319,8 @@ export async function GET(req: NextRequest) {
       catatan: [
         "Rumus identik sheet EVALUASI file CEK DPM F2: KWH EMIN = DAYA×40/1000; KWH INI = MAX(KWH, KWH EMIN).",
         "CEK STAN LALU INI = BENAR bila STAN INI ≥ STAN LALU, selain itu TERBALIK.",
+        "Semua stan diambil: LWBP (evaluasi utama), WBP dan KVARH (kolom informasi; pelanggan 1 FASA nilainya 0).",
+        "FASA ditentukan dari meter kVArh: ada stan KVARH = 3 FASA, selain itu 1 FASA.",
         "DAYA LALU & KWH LALU dari SOREK periode LALU (VLOOKUP IDPEL); bila tidak ditemukan, KWH LALU = 0.",
         "CEK PECAHAN: DLPD 'J REKENING PECAHAN' → STAN PASANG = STAN CABUT = PD, selisih = GAMET.",
         "STAN PASANG GAMET TIDAK 0: SALAH bila STAN PASANG > 0.",

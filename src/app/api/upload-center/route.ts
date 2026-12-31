@@ -9,7 +9,11 @@ export const runtime = "nodejs";
 /* ============================================================
    API UPLOAD CENTER - CEK DPM Evaluasi Billing (level UP3)
    POST : unggah Excel SOREK atau DPM - jenis dikenali otomatis
-         (header boleh di baris mana pun; BTH->BLTH, TARIP->TARIF)
+         (header boleh di baris mana pun; THBLREK/BTH->BLTH, TARIP->TARIF,
+         FAKM->FKMKWH). Format OLAP 'Monitoring Billing Detail' (86 kolom,
+         semua stan LWBP/WBP/KVARH) terdeteksi SOREK karena memuat
+         JAMNYALA+PEMKWH — bila dipakai sebagai DPM periode INI, kirim
+         jenisPaksa="DPM" dari halaman (atau pilihan jenis di form).
          Dua mode:
          1) multipart form-data (file kecil, kompatibilitas lama)
          2) mode "chunk" JSON (bisa ter-gzip): file besar dibaca
@@ -19,13 +23,15 @@ export const runtime = "nodejs";
          Khusus SOREK: baris juga disalin ke tabel sorek_rows
          (blth, idpel, daya, jamnyala, pemkwh) untuk ceklis
          evaluasi cepat. Bagian pertama mengganti sorek bulan itu.
-   GET  : riwayat upload terbaru (100 data)
+   GET  : riwayat upload terbaru (100 data, tanpa baris PESAN)
    ============================================================ */
 
 /** Alias nama kolom file asli PLN -> nama standar */
 const ALIAS: Record<string, string> = {
   BTH: "BLTH",
   TARIP: "TARIF",
+  THBLREK: "BLTH", // format OLAP Monitoring Billing Detail
+  FAKM: "FKMKWH", // faktor kali meter pada format OLAP
 };
 
 function norm(v: unknown): string {
@@ -115,6 +121,7 @@ type ChunkBody = {
   chunkIndex: number;
   totalChunks: number;
   uploadGroup: string;
+  jenisPaksa?: string; // "SOREK" | "DPM" — pilihan manual dari halaman
 };
 
 const MAX_PER_CHUNK = 30000;
@@ -179,7 +186,13 @@ async function handleChunk(req: NextRequest) {
     );
   }
 
-  const jenis = deteksiJenis(headers);
+  let jenis = "";
+  const jenisPaksa = String(body.jenisPaksa ?? "").toUpperCase();
+  if (jenisPaksa === "SOREK" || jenisPaksa === "DPM") {
+    jenis = jenisPaksa;
+  } else {
+    jenis = deteksiJenis(headers);
+  }
   if (!jenis) {
     return NextResponse.json(
       {
@@ -289,6 +302,7 @@ export async function POST(req: NextRequest) {
     const form = await req.formData();
     const blth = String(form.get("blth") ?? "");
     const file = form.get("file");
+    const jenisForm = String(form.get("jenis") ?? "").toUpperCase();
 
     if (!/^\d{6}$/.test(blth)) {
       return NextResponse.json(
@@ -373,7 +387,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const jenis = deteksiJenis(headers);
+    let jenis = "";
+    if (jenisForm === "SOREK" || jenisForm === "DPM") jenis = jenisForm;
+    else jenis = deteksiJenis(headers);
     if (!jenis) {
       return NextResponse.json(
         {
@@ -446,6 +462,19 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    /* pesan khusus format OLAP Monitoring Billing Detail (punya JAMNYALA
+       + stan KVARH — beda dari Monitoring DPM Detail yang tanpa JAMNYALA) */
+    const setHeader = new Set(headers.map(norm));
+    if (setHeader.has("JAMNYALA") && setHeader.has("SAHKVARH")) {
+      issues.push(
+        `Format OLAP Monitoring Billing Detail terdeteksi — semua stan LWBP/WBP/KVARH tersimpan. Jenis dipakai: ${jenis}` +
+          (jenis === "SOREK"
+            ? " (bila file ini hendak dipakai sebagai DPM periode INI, unggah ulang dengan jenis DPM)"
+            : "") +
+          "."
+      );
+    }
+
     const supabase = getSupabase();
     const { error: dbError } = await supabase.from("dpm_uploads").insert({
       ulp: "UP3",
@@ -513,6 +542,7 @@ export async function GET() {
       .select(
         "id, ulp, blth, jenis, filename, row_count, uploaded_at, upload_group, chunk_index, total_chunks"
       )
+      .neq("jenis", "PESAN")
       .order("id", { ascending: false })
       .limit(100);
     if (error) {
@@ -568,7 +598,12 @@ export async function DELETE(req: NextRequest) {
         );
       }
       const bulan = new Set((sor ?? []).map((r) => String(r.blth)));
-      const { error } = await supabase.from("dpm_uploads").delete().gte("id", 0);
+      /* PESAN tidak ikut terhapus — menu Pesan punya hapus sendiri */
+      const { error } = await supabase
+        .from("dpm_uploads")
+        .delete()
+        .neq("jenis", "PESAN")
+        .gte("id", 0);
       if (error) {
         return NextResponse.json(
           { ok: false, error: "Gagal menghapus: " + String(error.message) },
