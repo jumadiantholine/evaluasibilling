@@ -32,7 +32,12 @@ import * as XLSX from "xlsx";
 /* ============================================================
    CEK DPM · Evaluasi Billing — UP3 Banyuwangi
    - MENU UTAMA: Ceklis Evaluasi · Rekap & Riwayat · Pesan ·
-     Unggah Data (paling bawah)
+     Ambil Data AP2T · Unggah Data
+   - MENU AMBIL DATA AP2T: userscript AP2T Bulk Download
+     v1.6 (Monitoring Billing Detil → Excel 58 kolom template
+     "pecahan kota", semua STAN LWBP/WBP/KVARH, token otomatis,
+     filter dropdown, paralel ×16) — tombol unduh .user.js +
+     salin kode + panduan pasang & pakai
    - SEMUA STAN DIAMBIL: LWBP (evaluasi utama — pelanggan 1 FASA
      dulu), WBP dan KVARH (tampil di kolom sendiri; pelanggan
      3 FASA terdeteksi dari meter kVArh)
@@ -166,7 +171,7 @@ type HistoryRow = {
 
 type Phase = "idle" | "uploading" | "done" | "error";
 
-type MenuKey = "ceklis" | "data" | "pesan" | "unggah";
+type MenuKey = "ceklis" | "data" | "pesan" | "ap2t" | "unggah";
 
 type JenisPilih = "otomatis" | "SOREK" | "DPM";
 
@@ -706,6 +711,23 @@ export default function HomePage() {
   const [pesanPeriode, setPesanPeriode] = useState("");
   const [pesanKirim, setPesanKirim] = useState(false);
   const [pesanHapus, setPesanHapus] = useState<number | null>(null);
+
+  /* ---- ambil data AP2T (userscript) ---- */
+  const [ap2tSalin, setAp2tSalin] = useState(false);
+
+  const salinSkripAp2t = useCallback(async () => {
+    try {
+      const res = await fetch("/ap2t-bulk-download.user.js");
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const teks = await res.text();
+      await navigator.clipboard.writeText(teks);
+      setAp2tSalin(true);
+      toast.success("Kode userscript AP2T tersalin ke clipboard.");
+      setTimeout(() => setAp2tSalin(false), 3000);
+    } catch {
+      window.open("/ap2t-bulk-download.user.js", "_blank");
+    }
+  }, []);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -1551,6 +1573,7 @@ export default function HomePage() {
           { key: "ceklis", label: "Ceklis Evaluasi", icon: Sigma },
           { key: "data", label: "Rekap & Riwayat", icon: Database },
           { key: "pesan", label: "Pesan", icon: MessageSquare },
+          { key: "ap2t", label: "Ambil Data AP2T", icon: Download },
           { key: "unggah", label: "Unggah Data", icon: UploadCloud },
         ] as Array<{ key: MenuKey; label: string; icon: React.ComponentType<{ className?: string }> }>).map(
           (m) => {
@@ -2523,6 +2546,204 @@ export default function HomePage() {
             ))}
           </div>
         )}
+      </section>
+      )}
+
+      {/* ================= AMBIL DATA AP2T (userscript) ================= */}
+      {menu === "ap2t" && (
+      <section className="mt-4 rounded-2xl border border-slate-200/80 bg-white/90 p-4 shadow-sm shadow-slate-900/5 backdrop-blur sm:p-5">
+        {/* kepala */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow-md shadow-amber-600/25">
+              <Zap className="h-4 w-4" />
+            </span>
+            <div className="leading-tight">
+              <h3 className="text-sm font-extrabold tracking-tight text-slate-900">
+                Ambil Data AP2T
+              </h3>
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                Userscript Bulk Download · Monitoring Billing Detil
+              </p>
+            </div>
+          </div>
+          <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-extrabold text-amber-700 ring-1 ring-amber-200">
+            v1.6
+          </span>
+        </div>
+
+        <p className="mt-3 text-xs leading-relaxed text-slate-700">
+          Pasang userscript ini di browser Anda untuk mengunduh{" "}
+          <b className="font-extrabold">SEMUA baris Monitoring Billing Detil</b>{" "}
+          dari AP2T sekaligus menjadi file Excel (format template{" "}
+          <b className="font-extrabold">&ldquo;pecahan kota&rdquo;, 58 kolom</b>) —
+          lengkap dengan <b className="font-extrabold">semua STAN: LWBP, WBP, dan KVARH</b>{" "}
+          (STAN LALU / CABUT / PASANG / SAH per register), FAKTOR KWH/KVARH, DLPD,
+          dan MSG. File hasilnya{" "}
+          <b className="font-extrabold text-red-700">siap langsung diunggah</b> ke
+          menu &ldquo;Unggah Data&rdquo; aplikasi ini (pilih jenis{" "}
+          <b>DPM — periode INI</b> atau <b>SOREK — periode LALU</b>).
+        </p>
+
+        {/* tombol unduh + salin */}
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <a
+            href="/ap2t-bulk-download.user.js"
+            download="ap2t-bulk-download.user.js"
+            className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-lg shadow-amber-600/30 transition hover:from-amber-600 hover:to-orange-700"
+          >
+            <Download className="h-4 w-4" />
+            Unduh Userscript (.user.js)
+          </a>
+          <button
+            type="button"
+            onClick={salinSkripAp2t}
+            className={
+              "flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-extrabold transition " +
+              (ap2tSalin
+                ? "bg-emerald-600 text-white shadow-lg shadow-emerald-600/25"
+                : "bg-slate-900 text-white shadow-lg shadow-slate-900/20 hover:bg-slate-800")
+            }
+          >
+            {ap2tSalin ? <CheckCircle2 className="h-4 w-4" /> : <FileSpreadsheet className="h-4 w-4" />}
+            {ap2tSalin ? "Kode Tersalin!" : "Salin Kode Skrip"}
+          </button>
+          <a
+            href="/ap2t-bulk-download.user.js"
+            target="_blank"
+            rel="noreferrer"
+            className="flex items-center gap-1.5 rounded-xl bg-white px-4 py-2.5 text-xs font-extrabold text-slate-600 ring-1 ring-slate-200 transition hover:bg-slate-50"
+          >
+            <Search className="h-4 w-4" />
+            Lihat Kode
+          </a>
+        </div>
+
+        {/* langkah pasang & pakai */}
+        <div className="mt-4 grid gap-3 lg:grid-cols-2">
+          <div className="rounded-xl bg-slate-50 p-3.5 ring-1 ring-slate-200">
+            <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+              Langkah Pemasangan
+            </p>
+            <ol className="mt-2 space-y-2 text-xs leading-relaxed text-slate-700">
+              <li className="flex gap-2">
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-[10px] font-black text-amber-700">1</span>
+                <span>
+                  Pasang ekstensi <b>Tampermonkey</b> di browser
+                  (<a className="font-bold text-sky-600 underline decoration-dotted hover:text-sky-800" href="https://www.tampermonkey.net/" target="_blank" rel="noreferrer">tampermonkey.net</a>{" "}
+                  — tersedia untuk Chrome, Edge, dan Firefox; Violentmonkey juga bisa).
+                </span>
+              </li>
+              <li className="flex gap-2">
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-[10px] font-black text-amber-700">2</span>
+                <span>
+                  Klik <b>Unduh Userscript</b> di atas. Bila Tampermonkey belum
+                  muncul, klik <b>Lihat Kode</b> → tekan{" "}
+                  <b>Ctrl+S</b> simpan sebagai file <code className="rounded bg-slate-200 px-1 py-0.5 text-[10px]">ap2t-bulk-download.user.js</code>,
+                  lalu buka file itu dari browser.
+                </span>
+              </li>
+              <li className="flex gap-2">
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-[10px] font-black text-amber-700">3</span>
+                <span>
+                  Halaman instalasi Tampermonkey terbuka → tekan tombol{" "}
+                  <b>Install</b>. Selesai — skrip aktif otomatis di{" "}
+                  <code className="rounded bg-slate-200 px-1 py-0.5 text-[10px]">newap2t.pln.co.id</code> dan{" "}
+                  <code className="rounded bg-slate-200 px-1 py-0.5 text-[10px]">ap2t.pln.co.id</code>.
+                </span>
+              </li>
+            </ol>
+          </div>
+          <div className="rounded-xl bg-slate-50 p-3.5 ring-1 ring-slate-200">
+            <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+              Langkah Pemakaian di AP2T
+            </p>
+            <ol className="mt-2 space-y-2 text-xs leading-relaxed text-slate-700">
+              <li className="flex gap-2">
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-lg bg-sky-100 text-[10px] font-black text-sky-700">4</span>
+                <span>
+                  Login ke AP2T seperti biasa dan lakukan{" "}
+                  <b>satu kali pencarian</b> di menu Monitoring Billing Detil —
+                  token &amp; filter terisi <b>otomatis</b> (titik hijau menyala).
+                </span>
+              </li>
+              <li className="flex gap-2">
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-lg bg-sky-100 text-[10px] font-black text-sky-700">5</span>
+                <span>
+                  Atur filter (semuanya dropdown): <b>unitup multi-pilih</b>{" "}
+                  (51670–51675), <b>kode proses</b> (8 pilihan), tarif, daya,
+                  posting billing, bulan rekening. Klik{" "}
+                  <b>&ldquo;Cek jumlah&rdquo;</b> dulu bila ingin tahu total baris.
+                </span>
+              </li>
+              <li className="flex gap-2">
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-lg bg-sky-100 text-[10px] font-black text-sky-700">6</span>
+                <span>
+                  Klik <b>&ldquo;Mulai unduh&rdquo;</b> — unduhan berjalan{" "}
+                  <b>paralel</b> (bisa diatur 1–16), ada progres &amp; sisa waktu.
+                  Hasil: 1 file Excel per unitup. Bila token kedaluwarsa, login
+                  ulang lalu klik <b>&ldquo;Lanjutkan&rdquo;</b>.
+                </span>
+              </li>
+            </ol>
+          </div>
+        </div>
+
+        {/* info chips */}
+        <div className="mt-4 flex flex-wrap gap-1.5">
+          {[
+            "58 kolom template pecahan kota",
+            "Semua STAN: LWBP + WBP + KVARH",
+            "Token otomatis (tanpa salin-tempel)",
+            "Paralel 1–16 unduhan",
+            "Riwayat filter & unitup",
+            "Batas Excel 1.048.575 baris",
+            "Output XLSX atau CSV",
+          ].map((t) => (
+            <span
+              key={t}
+              className="rounded-lg bg-emerald-50 px-2.5 py-1.5 text-[10px] font-bold text-emerald-800 ring-1 ring-emerald-200"
+            >
+              {t}
+            </span>
+          ))}
+        </div>
+
+        {/* catatan penting */}
+        <div className="mt-3 flex gap-2 rounded-xl bg-sky-50 p-3 ring-1 ring-sky-200">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-sky-600" />
+          <p className="text-[11px] leading-relaxed text-sky-900">
+            Skrip ini hanya berjalan di halaman <b>AP2T (pln.co.id)</b> dan mengambil
+            data sesuai <b>hak akses akun login AP2T Anda</b> — tidak mengubah,
+            menghapus, atau mengirim data ke mana pun selain komputer Anda.
+            Alur lengkap: <b>Ambil Data AP2T</b> (unduh Excel) →{" "}
+            <b>Unggah Data</b> (upload ke aplikasi ini) →{" "}
+            <b>Ceklis Evaluasi</b> (bandingkan Sorek lalu vs DPM ini).
+          </p>
+        </div>
+
+        {/* pratinjau metadata skrip */}
+        <details className="mt-3 rounded-xl bg-slate-900 ring-1 ring-slate-800">
+          <summary className="cursor-pointer select-none px-4 py-2.5 text-[11px] font-extrabold text-emerald-300">
+            Pratinjau kode (metadata userscript)
+          </summary>
+          <pre className="overflow-x-auto px-4 pb-3 text-[10px] leading-relaxed text-slate-300">
+{`// ==UserScript==
+// @name         AP2T Bulk Download – Monitoring Billing Detil
+// @namespace    ap2t-billing-bulk
+// @version      1.6
+// @description  Unduh SEMUA baris Monitoring Billing Detil AP2T
+//               → Excel (.xlsx) format template (pecahan kota),
+//               paralel & cepat, token OTOMATIS. SEMUA filter berupa
+//               dropdown: unitup, kode proses, tarif, daya, posting.
+// @match        https://newap2t.pln.co.id/*
+// @match        https://ap2t.pln.co.id/*
+// @noframes
+// @run-at       document-start
+// @grant        none
+// ==/UserScript==`}
+          </pre>
+        </details>
       </section>
       )}
 
