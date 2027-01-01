@@ -13,6 +13,7 @@ import {
   FileDown,
   FileSpreadsheet,
   Filter,
+  Layers,
   ListChecks,
   Loader2,
   LogIn,
@@ -57,6 +58,11 @@ import * as XLSX from "xlsx";
    - Format BARU didukung: OLAP "Monitoring Billing Detail"
      (86 kolom, THBLREK, semua stan LWBP/WBP/KVARH, DLPD, MSG)
    - MENU PESAN/MESSAGE: papan pesan internal (API /api/pesan)
+   - MENU EVALUASI BILLING 3 FASA: rumus & tampilan sheet EVALUASI file
+     acuan CEK DPM F2 (API /api/ceklis3f) — TOTAL KWH, BATAS KVARH 0,62,
+     KELB KVARH, RP per tarif, BA, CEK STAN LWBP/WBP/KVARH, CEK FX dst.
+   - CEKLIS EVALUASI: dropdown KODE PROSES (51BWGxx) di samping tombol
+     Susun Ceklis — filter baris DPM dari kolom KDPROSES data AP2T/OLAP
    - Tampilan MINIMALIS: satu menu upload DPM (otomatis / DPM —
      periode INI; pilihan SOREK DIHAPUS — data bulan lalu diambil
      lewat Login New AP2T, masuk database otomatis), rekap Sorek
@@ -264,7 +270,7 @@ type HistoryRow = {
 
 type Phase = "idle" | "uploading" | "done" | "error";
 
-type MenuKey = "ceklis" | "data" | "pesan" | "loginap2t" | "ap2t" | "unggah";
+type MenuKey = "ceklis" | "ceklis3f" | "data" | "pesan" | "loginap2t" | "ap2t" | "unggah";
 
 type JenisPilih = "otomatis" | "SOREK" | "DPM";
 
@@ -404,6 +410,138 @@ const CEK_LABEL: Partial<Record<keyof CeklisRow, string>> = Object.fromEntries(
 /* lebar total tabel = jumlah lebar kolom (px) — pas isi angka seperti Excel */
 const CEK_LEBAR_TOTAL = CEK_TABLE.reduce((a, c) => a + (c.w ?? 0), 0);
 
+/* ================= EVALUASI BILLING 3 FASA =================
+   Rumus & tampilan mengikuti sheet EVALUASI file acuan
+   CEK DPM F2 v1.0 — hanya pelanggan 3 fasa (stan WBP/KVARH). */
+
+type Cek3fRow = {
+  idpel: string; nama: string; unitup: string; kode: string;
+  tarif: string; daya: number; fk: number; fkKvarh: number;
+  stanLalu: number; stanCabut: number; stanPasang: number; stanIni: number; kwhLbp: number;
+  stanWbpLalu: number; stanWbpCabut: number; stanWbpPasang: number; stanWbpIni: number; kwhBp: number;
+  totalKwh: number; kwhRek: number; batasKvarh: number;
+  stanKvarhLalu: number; stanKvarhCabut: number; stanKvarhPasang: number; stanKvarhIni: number;
+  kwhKvarh: number; kelbKvarh: number; idKvarh: boolean;
+  kwhEmin: number;
+  rpEmin: number | null; rpLwbp: number | null; rpWbp: number | null;
+  rpTotalKwh: number | null; rpKvarh: number | null; rpTotalPakai: number | null; rpRekening: number | null;
+  dlpd: string; dlpdKvarh: string; ba: string;
+  cekStanLwbp: string; cekStanWbp: string; cekStanKvarh: string; lwbpVsWbp: string;
+  kwhLbpLalu: number; kwhBpLalu: number; kwhLalu: number;
+  kwhLaluSorek: number | null; jnLalu: number | null; jn: number | null;
+  kenaikan: number | null; gap: number | null;
+  cekFx: string; abaikanFx: boolean; rasioKvarh: number | null; pltsAtap: boolean;
+  cekDpmVsSorek: number | null; cekKwhEmin: number;
+  cekStanIniVsPasang: string; cekStanLaluVsBongkar: string;
+  kwSelisihEmin90: number | null; lamaJam: number | null; lamaHari: number | null;
+  stanAhir: number | null; selisih: number; optemin: boolean;
+};
+
+type Cek3fColDef = {
+  k: keyof Cek3fRow;
+  label: string;
+  t: "num" | "uang" | "des2" | "pct" | "status" | "bool" | "txt";
+  w?: number;
+};
+
+/* urutan kolom meniru sheet EVALUASI file acuan */
+const CEK3F_TABLE: Cek3fColDef[] = [
+  { k: "idpel", label: "IDPEL", t: "txt", w: 104 },
+  { k: "nama", label: "NAMA", t: "txt", w: 168 },
+  { k: "unitup", label: "UNITUP", t: "txt", w: 88 },
+  { k: "kode", label: "KODE PROSES", t: "txt", w: 88 },
+  { k: "tarif", label: "TARIF", t: "txt", w: 64 },
+  { k: "daya", label: "DAYA", t: "num", w: 76 },
+  { k: "fk", label: "FKM KWH", t: "num", w: 72 },
+  { k: "fkKvarh", label: "FKM KVARH", t: "num", w: 76 },
+  { k: "stanLalu", label: "STAN LALU LWBP", t: "num", w: 88 },
+  { k: "stanCabut", label: "LWBP CABUT", t: "num", w: 80 },
+  { k: "stanPasang", label: "LWBP PASANG", t: "num", w: 84 },
+  { k: "stanIni", label: "SAH LWBP", t: "num", w: 88 },
+  { k: "kwhLbp", label: "LWBP PAKAI", t: "num", w: 84 },
+  { k: "stanWbpLalu", label: "STAN LALU WBP", t: "num", w: 88 },
+  { k: "stanWbpCabut", label: "WBP CABUT", t: "num", w: 80 },
+  { k: "stanWbpPasang", label: "WBP PASANG", t: "num", w: 84 },
+  { k: "stanWbpIni", label: "SAH WBP", t: "num", w: 84 },
+  { k: "kwhBp", label: "WBP PAKAI", t: "num", w: 70 },
+  { k: "totalKwh", label: "TOTAL KWH", t: "num", w: 84 },
+  { k: "kwhRek", label: "KWH REK", t: "num", w: 84 },
+  { k: "batasKvarh", label: "BATAS KVARH", t: "des2", w: 92 },
+  { k: "stanKvarhLalu", label: "STAN LALU KVARH", t: "num", w: 92 },
+  { k: "stanKvarhCabut", label: "KVARH CABUT", t: "num", w: 88 },
+  { k: "stanKvarhPasang", label: "KVARH PASANG", t: "num", w: 92 },
+  { k: "stanKvarhIni", label: "SAH KVARH", t: "num", w: 88 },
+  { k: "kwhKvarh", label: "KVARH PAKAI", t: "num", w: 84 },
+  { k: "kelbKvarh", label: "KELB KVARH", t: "num", w: 88 },
+  { k: "idKvarh", label: "ID KVARH", t: "bool", w: 70 },
+  { k: "kwhEmin", label: "KWH EMIN", t: "num", w: 84 },
+  { k: "rpEmin", label: "RP EMIN", t: "uang", w: 100 },
+  { k: "rpLwbp", label: "RP LWBP", t: "uang", w: 110 },
+  { k: "rpWbp", label: "RP WBP", t: "uang", w: 100 },
+  { k: "rpTotalKwh", label: "RP TOTAL KWH", t: "uang", w: 116 },
+  { k: "rpKvarh", label: "RP KVARH", t: "uang", w: 100 },
+  { k: "rpTotalPakai", label: "RP TOTAL PAKAI", t: "uang", w: 116 },
+  { k: "rpRekening", label: "RP REKENING", t: "uang", w: 112 },
+  { k: "dlpd", label: "DLPD", t: "txt", w: 130 },
+  { k: "dlpdKvarh", label: "DLPD KVARH", t: "txt", w: 108 },
+  { k: "ba", label: "BA", t: "status", w: 84 },
+  { k: "cekStanLwbp", label: "CEK STAN LWBP", t: "status", w: 92 },
+  { k: "cekStanWbp", label: "CEK STAN WBP", t: "status", w: 92 },
+  { k: "cekStanKvarh", label: "CEK STAN KVARH", t: "status", w: 96 },
+  { k: "lwbpVsWbp", label: "LWBP VS WBP", t: "status", w: 88 },
+  { k: "kwhLbpLalu", label: "KWH LBP LALU", t: "num", w: 92 },
+  { k: "kwhBpLalu", label: "KWH BP LALU", t: "num", w: 88 },
+  { k: "kwhLalu", label: "KWH LALU", t: "num", w: 84 },
+  { k: "kwhLaluSorek", label: "KWH LALU SOREK", t: "num", w: 96 },
+  { k: "jnLalu", label: "JN LALU", t: "num", w: 60 },
+  { k: "jn", label: "JN", t: "num", w: 56 },
+  { k: "kenaikan", label: "KENAIKAN", t: "pct", w: 92 },
+  { k: "gap", label: "GAP", t: "num", w: 72 },
+  { k: "cekFx", label: "CEK FX", t: "status", w: 76 },
+  { k: "abaikanFx", label: "ABAIKAN FX", t: "bool", w: 84 },
+  { k: "rasioKvarh", label: "RASIO KVARH", t: "des2", w: 92 },
+  { k: "pltsAtap", label: "PLTS ATAP", t: "bool", w: 76 },
+  { k: "cekDpmVsSorek", label: "CEK DPM VS SOREK LALU", t: "num", w: 116 },
+  { k: "cekKwhEmin", label: "CEK KWH EMIN", t: "num", w: 92 },
+  { k: "cekStanIniVsPasang", label: "CEK STAN INI VS PASANG", t: "status", w: 108 },
+  { k: "cekStanLaluVsBongkar", label: "CEK STAN LALU VS BONGKAR", t: "status", w: 120 },
+  { k: "kwSelisihEmin90", label: "KW SELISIH EMIN 90%", t: "num", w: 108 },
+  { k: "lamaJam", label: "LAMA JAM", t: "des2", w: 72 },
+  { k: "lamaHari", label: "LAMA HARI", t: "des2", w: 72 },
+  { k: "stanAhir", label: "STAN AHIR", t: "num", w: 88 },
+  { k: "selisih", label: "SELISIH", t: "num", w: 76 },
+  { k: "optemin", label: "OPT EMIN", t: "bool", w: 72 },
+];
+
+const CEK3F_LABEL: Partial<Record<keyof Cek3fRow, string>> = Object.fromEntries(
+  CEK3F_TABLE.map((c) => [c.k, c.label])
+);
+const CEK3F_LEBAR_TOTAL = CEK3F_TABLE.reduce((a, c) => a + (c.w ?? 0), 0);
+
+/* status ringkasan 3 fasa yang bisa DIKLIK → detail */
+type Cek3fStatusKey =
+  | "LWBPT" | "WBPT" | "KVART" | "LWBPWBP" | "BA" | "RASIO2"
+  | "FXS" | "FXAB" | "KENA50" | "LALU0" | "RP0" | "PLTS" | "OPTEM" | "IDKV";
+
+function cek3fCocok(r: Cek3fRow, f: Cek3fStatusKey): boolean {
+  switch (f) {
+    case "LWBPT": return r.cekStanLwbp === "TERBALIK";
+    case "WBPT": return r.cekStanWbp === "TERBALIK";
+    case "KVART": return r.cekStanKvarh === "TERBALIK";
+    case "LWBPWBP": return r.lwbpVsWbp === "TERBALIK";
+    case "BA": return r.ba === "BUAT BA";
+    case "RASIO2": return r.rasioKvarh != null && r.rasioKvarh >= 2;
+    case "FXS": return r.cekFx === "SALAH" && !r.abaikanFx;
+    case "FXAB": return r.cekFx === "SALAH" && r.abaikanFx;
+    case "KENA50": return r.kenaikan != null && r.kenaikan >= 0.5;
+    case "LALU0": return r.kwhLaluSorek === null;
+    case "RP0": return r.rpRekening === null;
+    case "PLTS": return r.pltsAtap;
+    case "OPTEM": return r.optemin;
+    case "IDKV": return r.idKvarh;
+  }
+}
+
 /* ---------- status ringkasan yang bisa DIKLIK → detail ---------- */
 
 type CekStatusKey =
@@ -515,10 +653,10 @@ function cocokKolom(r: CeklisRow, colF: Partial<Record<keyof CeklisRow, ColF>>):
 
 /* ---------- urutan tabel A-Z / Z-A ---------- */
 
-function nilaiBanding(
-  a: CeklisRow,
-  b: CeklisRow,
-  k: keyof CeklisRow,
+function nilaiBanding<T extends object>(
+  a: T,
+  b: T,
+  k: keyof T,
   dir: "asc" | "desc"
 ): number {
   const va: unknown = a[k];
@@ -785,6 +923,31 @@ export default function HomePage() {
   const [cekMax, setCekMax] = useState(800);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const tabelRef = useRef<HTMLDivElement | null>(null);
+
+  /* ---- evaluasi billing 3 fasa (menu baru) + kode proses ---- */
+  const [cekKode, setCekKode] = useState("SEMUA");
+  const [c3fLalu, setC3fLalu] = useState<string>(months3[0]?.value ?? "");
+  const [c3fIni, setC3fIni] = useState<string>(months3[1]?.value ?? months3[0]?.value ?? "");
+  const [c3fKode, setC3fKode] = useState("SEMUA");
+  const [c3fRows, setC3fRows] = useState<Cek3fRow[]>([]);
+  const [c3fRing, setC3fRing] = useState({
+    total: 0, lwbpTerbalik: 0, wbpTerbalik: 0, kvarhTerbalik: 0, lwbpVsWbpSalah: 0,
+    buatBa: 0, rasio2: 0, fxSalah: 0, fxSalahAbaikan: 0, kenaikan50: 0,
+    tanpaDataLalu: 0, tanpaTarifRp: 0, plts: 0, optemin: 0, idKvarh: 0,
+  });
+  const [c3fSumber, setC3fSumber] = useState<{
+    dpmIni: number; dpmUnik: number; tigaFasa: number; sorekLalu: number;
+    dpmLalu: number; duplikat: number; kode: string;
+  } | null>(null);
+  const [c3fLoading, setC3fLoading] = useState(false);
+  const [c3fError, setC3fError] = useState<string | null>(null);
+  const [c3fDone, setC3fDone] = useState(false);
+  const [c3fCari, setC3fCari] = useState("");
+  const [c3fFilters, setC3fFilters] = useState<Cek3fStatusKey[]>([]);
+  const [c3fSort, setC3fSort] = useState<{ k: keyof Cek3fRow; dir: "asc" | "desc" } | null>(null);
+  const [c3fMax, setC3fMax] = useState(400);
+  const sentinel3fRef = useRef<HTMLDivElement | null>(null);
+  const tabel3fRef = useRef<HTMLDivElement | null>(null);
 
   /* ---- riwayat ringkas + hapus data ---- */
   const [riwayatBuka, setRiwayatBuka] = useState(false);
@@ -1507,14 +1670,14 @@ export default function HomePage() {
     setCekLoading(true);
     setCekError(null);
     try {
-      const res = await fetch(`/api/ceklis?lalu=${cekLalu}&ini=${cekIni}`, {
+      const res = await fetch(`/api/ceklis?lalu=${cekLalu}&ini=${cekIni}${cekKode !== "SEMUA" ? `&kode=${encodeURIComponent(cekKode)}` : ""}`, {
         cache: "no-store",
       });
       const json = (await res.json()) as {
         ok?: boolean;
         rows?: CeklisRow[];
         ringkasan?: typeof cekRing;
-        sumber?: { dpmIni: number; dpmUnik: number; sorekLalu: number; dpmLalu?: number; duplikat?: number };
+        sumber?: { dpmIni: number; dpmUnik: number; sorekLalu: number; dpmLalu?: number; duplikat?: number; kode?: string };
         error?: string;
       };
       if (json.ok === false) {
@@ -1889,10 +2052,194 @@ export default function HomePage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `ceklis-evaluasi-${cekIni}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `ceklis-evaluasi-${cekIni}${cekKode !== "SEMUA" ? "-" + cekKode : ""}-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
     toast.success(`CSV ceklis diekspor — ${nf.format(cekTampil.length)} baris`);
+  }
+
+  /* ================= EVALUASI BILLING 3 FASA ================= */
+
+  async function susunCeklis3f() {
+    if (c3fLalu === c3fIni || c3fLoading) return;
+    setC3fLoading(true);
+    setC3fError(null);
+    try {
+      const q = new URLSearchParams({ lalu: c3fLalu, ini: c3fIni });
+      if (c3fKode !== "SEMUA") q.set("kode", c3fKode);
+      const res = await fetch(`/api/ceklis3f?${q.toString()}`, { cache: "no-store" });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        rows?: Cek3fRow[];
+        ringkasan?: typeof c3fRing;
+        sumber?: {
+          dpmIni: number; dpmUnik: number; tigaFasa: number; sorekLalu: number;
+          dpmLalu: number; duplikat: number; kode: string;
+        };
+        error?: string;
+      };
+      if (json.ok === false) {
+        setC3fError(json.error ?? "Gagal menyusun evaluasi 3 fasa.");
+        setC3fRows([]);
+        setC3fDone(false);
+        toast.error("Evaluasi 3 fasa gagal disusun", { description: json.error ?? "" });
+      } else {
+        setC3fRows(json.rows ?? []);
+        setC3fRing(
+          json.ringkasan ?? {
+            total: (json.rows ?? []).length, lwbpTerbalik: 0, wbpTerbalik: 0, kvarhTerbalik: 0,
+            lwbpVsWbpSalah: 0, buatBa: 0, rasio2: 0, fxSalah: 0, fxSalahAbaikan: 0,
+            kenaikan50: 0, tanpaDataLalu: 0, tanpaTarifRp: 0, plts: 0, optemin: 0, idKvarh: 0,
+          }
+        );
+        setC3fSumber(json.sumber ?? null);
+        setC3fFilters([]);
+        setC3fCari("");
+        setC3fSort(null);
+        setC3fDone(true);
+        toast.success(
+          `Evaluasi 3 fasa tersusun — ${nf.format(json.rows?.length ?? 0)} pelanggan dievaluasi`
+        );
+      }
+    } catch {
+      setC3fError("Tidak dapat menghubungi server saat menyusun evaluasi 3 fasa.");
+      setC3fDone(false);
+    } finally {
+      setC3fLoading(false);
+    }
+  }
+
+  function klikRing3f(f: Cek3fStatusKey) {
+    const next = c3fFilters.includes(f)
+      ? c3fFilters.filter((x) => x !== f)
+      : [...c3fFilters, f];
+    setC3fFilters(next);
+    requestAnimationFrame(() => {
+      tabel3fRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  }
+
+  function putarSort3f(k: keyof Cek3fRow) {
+    setC3fSort((p) =>
+      p && p.k === k
+        ? p.dir === "asc"
+          ? { k, dir: "desc" }
+          : null
+        : { k, dir: "asc" }
+    );
+  }
+
+  const c3fTampil = useMemo(() => {
+    const q = c3fCari.trim().toLowerCase();
+    const hasil = c3fRows.filter((r) => {
+      if (c3fFilters.length > 0 && !c3fFilters.some((f) => cek3fCocok(r, f))) return false;
+      if (!q) return true;
+      return (
+        r.idpel.toLowerCase().includes(q) ||
+        r.nama.toLowerCase().includes(q) ||
+        r.unitup.toLowerCase().includes(q)
+      );
+    });
+    if (c3fSort) {
+      const { k, dir } = c3fSort;
+      hasil.sort((a, b) => nilaiBanding(a, b, k, dir));
+    }
+    return hasil;
+  }, [c3fRows, c3fFilters, c3fCari, c3fSort]);
+
+  /* reset jumlah tampil saat data / filter / urutan berubah */
+  useEffect(() => {
+    setC3fMax(400);
+  }, [c3fRows, c3fFilters, c3fCari, c3fSort]);
+
+  /* muat semua baris secara otomatis saat digulir */
+  useEffect(() => {
+    const el = sentinel3fRef.current;
+    if (!el) return;
+    if (c3fMax >= c3fTampil.length) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setC3fMax((m) => Math.min(m + 400, c3fTampil.length));
+        }
+      },
+      { rootMargin: "800px" }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [c3fMax, c3fTampil.length, c3fDone]);
+
+  function c3fCell(v: unknown, t: Cek3fColDef["t"]) {
+    if (t === "num") {
+      const n = v as number | null;
+      if (n === null || n === undefined) return <span className="text-slate-300">—</span>;
+      return (
+        <span className={"tabular-nums " + (n < 0 ? "font-bold text-red-600" : "text-slate-700")}>
+          {nf.format(n)}
+        </span>
+      );
+    }
+    if (t === "uang") {
+      const n = v as number | null;
+      if (n === null || n === undefined) return <span className="text-slate-300">—</span>;
+      return (
+        <span className={"tabular-nums " + (n < 0 ? "font-bold text-red-600" : "text-slate-700")}>
+          {n.toLocaleString("id-ID", { maximumFractionDigits: 2 })}
+        </span>
+      );
+    }
+    if (t === "des2") {
+      const n = v as number | null;
+      if (n === null || n === undefined) return <span className="text-slate-300">—</span>;
+      return (
+        <span className={"tabular-nums " + (n < 0 ? "font-bold text-red-600" : "text-slate-700")}>
+          {n.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+        </span>
+      );
+    }
+    if (t === "pct") {
+      const n = v as number | null;
+      if (n === null || n === undefined) return <span className="text-slate-300">—</span>;
+      return (
+        <span className={"tabular-nums " + (n < 0 ? "font-bold text-red-600" : "text-slate-700")}>
+          {n.toLocaleString("id-ID", { maximumFractionDigits: 2 })}%
+        </span>
+      );
+    }
+    if (t === "bool")
+      return v === true ? (
+        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-700">YA</span>
+      ) : (
+        <span className="text-slate-300">—</span>
+      );
+    if (t === "status") return <StatusPill v={String(v ?? "")} />;
+    const s = String(v ?? "");
+    return <span className="block truncate text-slate-600">{s || "—"}</span>;
+  }
+
+  function eksporCeklis3fCsv() {
+    const esc = (s: unknown) => `"${String(s ?? "").replace(/"/g, '""')}"`;
+    const lines = [CEK3F_TABLE.map((c) => c.label).join(";")];
+    for (const r of c3fTampil) {
+      lines.push(
+        CEK3F_TABLE.map((c) => {
+          const v = r[c.k];
+          if (c.t === "pct") return esc(v === null || v === undefined ? "" : (v as number).toFixed(4) + "%");
+          if (c.t === "des2") return esc(v === null || v === undefined ? "" : (v as number).toFixed(2));
+          return esc(v ?? "");
+        }).join(";")
+      );
+    }
+    const blob = new Blob(["\uFEFF" + lines.join("\r\n")], {
+      type: "text/csv;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `evaluasi-3fasa-${c3fIni}${c3fKode !== "SEMUA" ? "-" + c3fKode : ""}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success(`CSV evaluasi 3 fasa diekspor — ${nf.format(c3fTampil.length)} baris`);
   }
 
   /* ---------- statistik dari riwayat ---------- */
@@ -1987,6 +2334,24 @@ export default function HomePage() {
     { key: "SOREK0", label: "TANPA DATA LALU", n: cekRing.tanpaSorek, kelas: "bg-slate-100 text-slate-600 hover:bg-slate-200" },
   ];
 
+  /* chip ringkasan evaluasi 3 fasa (klik → detail) */
+  const ring3fChips: Array<{ key: Cek3fStatusKey; label: string; n: number; kelas: string }> = [
+    { key: "LWBPT", label: "TERBALIK LWBP", n: c3fRing.lwbpTerbalik, kelas: "bg-red-100 text-red-700 hover:bg-red-200" },
+    { key: "WBPT", label: "TERBALIK WBP", n: c3fRing.wbpTerbalik, kelas: "bg-red-100 text-red-700 hover:bg-red-200" },
+    { key: "KVART", label: "TERBALIK KVARH", n: c3fRing.kvarhTerbalik, kelas: "bg-red-100 text-red-700 hover:bg-red-200" },
+    { key: "LWBPWBP", label: "LWBP < WBP", n: c3fRing.lwbpVsWbpSalah, kelas: "bg-orange-100 text-orange-700 hover:bg-orange-200" },
+    { key: "BA", label: "BUAT BA", n: c3fRing.buatBa, kelas: "bg-amber-100 text-amber-700 hover:bg-amber-200" },
+    { key: "RASIO2", label: "RASIO KVARH ≥ 2", n: c3fRing.rasio2, kelas: "bg-indigo-100 text-indigo-700 hover:bg-indigo-200" },
+    { key: "FXS", label: "CEK FX SALAH", n: c3fRing.fxSalah, kelas: "bg-red-100 text-red-700 hover:bg-red-200" },
+    { key: "FXAB", label: "FX SALAH (ABAIKAN)", n: c3fRing.fxSalahAbaikan, kelas: "bg-slate-100 text-slate-500 hover:bg-slate-200" },
+    { key: "KENA50", label: "KENAIKAN ≥ 50%", n: c3fRing.kenaikan50, kelas: "bg-teal-100 text-teal-700 hover:bg-teal-200" },
+    { key: "LALU0", label: "TANPA DATA LALU", n: c3fRing.tanpaDataLalu, kelas: "bg-slate-100 text-slate-600 hover:bg-slate-200" },
+    { key: "RP0", label: "TANPA TARIF RP", n: c3fRing.tanpaTarifRp, kelas: "bg-slate-100 text-slate-600 hover:bg-slate-200" },
+    { key: "PLTS", label: "PLTS ATAP", n: c3fRing.plts, kelas: "bg-emerald-100 text-emerald-700 hover:bg-emerald-200" },
+    { key: "OPTEM", label: "OPT EMIN", n: c3fRing.optemin, kelas: "bg-sky-100 text-sky-700 hover:bg-sky-200" },
+    { key: "IDKV", label: "ID KVARH", n: c3fRing.idKvarh, kelas: "bg-sky-100 text-sky-700 hover:bg-sky-200" },
+  ];
+
   return (
     <div className="pb-16">
       {/* ================= JUDUL (tengah, premium) ================= */}
@@ -2016,6 +2381,7 @@ export default function HomePage() {
       <nav className="mt-4 flex flex-wrap items-center gap-1.5 rounded-2xl border border-slate-200/80 bg-white/90 p-1.5 shadow-sm shadow-slate-900/5 backdrop-blur">
         {([
           { key: "ceklis", label: "Ceklis Evaluasi", icon: Sigma },
+          { key: "ceklis3f", label: "Evaluasi 3 Fasa", icon: Layers },
           { key: "data", label: "Rekap & Riwayat", icon: Database },
           { key: "pesan", label: "Pesan", icon: MessageSquare },
           { key: "loginap2t", label: "Login New AP2T", icon: LogIn },
@@ -2100,6 +2466,24 @@ export default function HomePage() {
               {months3.map((m) => (
                 <option key={m.value} value={m.value}>
                   {m.tag} · {m.label}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          </div>
+          {/* kode proses — filter baris DPM periode INI (kolom KDPROSES data AP2T / OLAP) */}
+          <div className="relative">
+            <Filter className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <select
+              value={cekKode}
+              onChange={(e) => setCekKode(e.target.value)}
+              className="appearance-none rounded-xl border-2 border-slate-200 bg-slate-50 py-2 pl-8 pr-7 text-xs font-bold text-slate-800 outline-none transition focus:border-slate-500 focus:bg-white"
+              title="Kode proses — filter baris DPM periode INI (dari kolom KDPROSES data AP2T / OLAP)"
+            >
+              <option value="SEMUA">Kode proses: SEMUA</option>
+              {AP2T_KLPS.map((k) => (
+                <option key={k} value={k}>
+                  {k}
                 </option>
               ))}
             </select>
@@ -2615,6 +2999,393 @@ export default function HomePage() {
             </div>
           </>
         )}
+      </section>
+      )}
+
+      {/* ================= EVALUASI BILLING 3 FASA ================= */}
+      {menu === "ceklis3f" && (
+      <section className="mt-4 rounded-2xl border border-slate-200/80 bg-white/90 p-4 shadow-sm shadow-slate-900/5 backdrop-blur sm:p-5">
+        {/* kepala */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-md shadow-indigo-600/25">
+              <Layers className="h-4 w-4" />
+            </span>
+            <div className="leading-tight">
+              <h3 className="text-sm font-extrabold tracking-tight text-slate-900">
+                Evaluasi Billing 3 Fasa
+              </h3>
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                Rumus EVALUASI CEK DPM F2 · stan LWBP + WBP + KVARH · RP tarif · 3 bulan
+              </p>
+            </div>
+          </div>
+          <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-[10px] font-extrabold text-indigo-700 ring-1 ring-indigo-200">
+            3 FASA
+          </span>
+        </div>
+
+        {/* kontrol: periode + kode proses + susun */}
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <select
+              value={c3fLalu}
+              onChange={(e) => setC3fLalu(e.target.value)}
+              className="appearance-none rounded-xl border-2 border-slate-200 bg-slate-50 px-3 py-2 pr-7 text-xs font-bold text-slate-800 outline-none transition focus:border-indigo-500 focus:bg-white"
+              title="Periode LALU (pembanding) — pilihan terbatas 3 bulan"
+            >
+              {months3.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.tag} · {m.label}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          </div>
+          <div className="relative">
+            <select
+              value={c3fIni}
+              onChange={(e) => setC3fIni(e.target.value)}
+              className="appearance-none rounded-xl border-2 border-slate-200 bg-slate-50 px-3 py-2 pr-7 text-xs font-bold text-slate-800 outline-none transition focus:border-indigo-500 focus:bg-white"
+              title="Periode INI (DPM 3 fasa) — pilihan terbatas 3 bulan"
+            >
+              {months3.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.tag} · {m.label}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          </div>
+          {/* kode proses */}
+          <div className="relative">
+            <Filter className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <select
+              value={c3fKode}
+              onChange={(e) => setC3fKode(e.target.value)}
+              className="appearance-none rounded-xl border-2 border-slate-200 bg-slate-50 py-2 pl-8 pr-7 text-xs font-bold text-slate-800 outline-none transition focus:border-indigo-500 focus:bg-white"
+              title="Kode proses — filter baris DPM periode INI (dari kolom KDPROSES data AP2T / OLAP)"
+            >
+              <option value="SEMUA">Kode proses: SEMUA</option>
+              {AP2T_KLPS.map((k) => (
+                <option key={k} value={k}>
+                  {k}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          </div>
+          <button
+            type="button"
+            onClick={susunCeklis3f}
+            disabled={c3fLoading || c3fLalu === c3fIni}
+            className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-extrabold text-white shadow-lg shadow-indigo-600/25 transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none"
+          >
+            {c3fLoading ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Menyusun…
+              </>
+            ) : (
+              <>
+                <Layers className="h-3.5 w-3.5" />
+                Susun Ceklis
+              </>
+            )}
+          </button>
+          {sorekRekap.some((r) => r.blth === c3fLalu) || dpmRekap.some((r) => r.blth === c3fLalu) ? (
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-[10px] font-bold text-emerald-800 ring-1 ring-emerald-200">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Data lalu {blthLabel(c3fLalu)} tersedia
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[10px] font-bold text-amber-800 ring-1 ring-amber-200">
+              <AlertTriangle className="h-3.5 w-3.5" />
+              Data periode LALU belum ada — ambil lewat menu Login New AP2T (bulan lalu)
+            </span>
+          )}
+          {c3fLalu === c3fIni && (
+            <p className="text-[10px] font-bold text-amber-600">
+              Periode LALU dan INI tidak boleh sama.
+            </p>
+          )}
+        </div>
+
+        {c3fError && (
+          <div className="mt-3 flex gap-2 rounded-xl bg-amber-50 p-3 ring-1 ring-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <p className="text-[11px] leading-relaxed text-amber-800">{c3fError}</p>
+          </div>
+        )}
+
+        {c3fDone && !c3fError && (
+          <>
+            {/* ringkasan chip — SEMUA + detail (klik) */}
+            <div className="mt-3 flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setC3fFilters([])}
+                title="Klik untuk menampilkan semua data"
+                className={
+                  "rounded-lg px-3 py-1.5 text-[11px] font-extrabold transition " +
+                  (c3fFilters.length === 0
+                    ? "bg-slate-900 text-white"
+                    : "bg-slate-900/10 text-slate-700 hover:bg-slate-900/20")
+                }
+              >
+                SEMUA: {nf.format(c3fRing.total)}
+              </button>
+              {ring3fChips.map((c) => {
+                const aktif = c3fFilters.includes(c.key);
+                return (
+                  <button
+                    key={c.key}
+                    type="button"
+                    onClick={() => klikRing3f(c.key)}
+                    title="Klik untuk menampilkan detail"
+                    className={
+                      "rounded-lg px-3 py-1.5 text-[11px] font-extrabold transition ring-offset-1 " +
+                      c.kelas +
+                      (aktif ? " ring-2 ring-slate-900" : "")
+                    }
+                  >
+                    {c.label}: {nf.format(c.n)}
+                  </button>
+                );
+              })}
+              {c3fSumber && c3fSumber.duplikat > 0 && (
+                <span className="rounded-lg bg-slate-100 px-3 py-1.5 text-[11px] font-extrabold text-slate-500">
+                  GANDA DIHAPUS: {nf.format(c3fSumber.duplikat)}
+                </span>
+              )}
+              {c3fSumber && c3fSumber.dpmLalu > 0 && (
+                <span className="rounded-lg bg-emerald-100 px-3 py-1.5 text-[11px] font-extrabold text-emerald-700">
+                  PEMBANDING DARI DATA AP2T LALU: {nf.format(c3fSumber.dpmLalu)}
+                </span>
+              )}
+            </div>
+
+            {/* cari + ekspor */}
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={c3fCari}
+                  onChange={(e) => setC3fCari(e.target.value)}
+                  placeholder="Cari IDPEL / NAMA / UNITUP…"
+                  className="w-52 rounded-lg border border-slate-200 py-1.5 pl-8 pr-2 text-xs text-slate-700 outline-none transition focus:border-slate-400"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={eksporCeklis3fCsv}
+                disabled={c3fTampil.length === 0}
+                className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Ekspor CSV
+              </button>
+              <span className="text-[10px] font-semibold text-slate-400">
+                {c3fMax >= c3fTampil.length
+                  ? `${nf.format(c3fTampil.length)} baris ditampilkan`
+                  : `${nf.format(c3fTampil.length)} baris — gulir untuk melihat semua`}
+              </span>
+            </div>
+
+            {/* chip filter / urutan aktif */}
+            {(c3fFilters.length > 0 || c3fCari.trim() !== "" || c3fSort) && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {c3fFilters.map((s) => (
+                  <span
+                    key={s}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-2.5 py-1 text-[10px] font-bold text-white"
+                  >
+                    {ring3fChips.find((c) => c.key === s)?.label ?? s}
+                    <button
+                      type="button"
+                      onClick={() => klikRing3f(s)}
+                      className="rounded-full bg-white/20 px-1 text-[11px] leading-none hover:bg-white/40"
+                      aria-label="Hapus filter"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                {c3fCari.trim() !== "" && (
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-700 px-2.5 py-1 text-[10px] font-bold text-white">
+                    CARI: {c3fCari.trim()}
+                    <button
+                      type="button"
+                      onClick={() => setC3fCari("")}
+                      className="rounded-full bg-white/20 px-1 text-[11px] leading-none hover:bg-white/40"
+                      aria-label="Hapus pencarian"
+                    >
+                      ×
+                    </button>
+                  </span>
+                )}
+                {c3fSort && (
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-2.5 py-1 text-[10px] font-bold text-white">
+                    {CEK3F_LABEL[c3fSort.k]}: {c3fSort.dir === "asc" ? "A-Z" : "Z-A"}
+                    <button
+                      type="button"
+                      onClick={() => setC3fSort(null)}
+                      className="rounded-full bg-white/20 px-1 text-[11px] leading-none hover:bg-white/40"
+                      aria-label="Hapus urutan"
+                    >
+                      ×
+                    </button>
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setC3fFilters([]);
+                    setC3fCari("");
+                    setC3fSort(null);
+                  }}
+                  className="rounded-lg border border-slate-200 px-2.5 py-1 text-[10px] font-bold text-slate-600 transition hover:bg-slate-50"
+                >
+                  Reset semua
+                </button>
+              </div>
+            )}
+
+            {/* tabel — judul beku + kolom IDPEL beku (meniru sheet EVALUASI) */}
+            <div
+              ref={tabel3fRef}
+              className="mt-2 overflow-auto rounded-xl border border-slate-200"
+              style={{ maxHeight: "72vh" }}
+            >
+              <table
+                className="table-fixed border-separate border-spacing-0 text-left text-[11px]"
+                style={{ width: CEK3F_LEBAR_TOTAL }}
+              >
+                <colgroup>
+                  {CEK3F_TABLE.map((c) => (
+                    <col key={c.k} style={{ width: c.w }} />
+                  ))}
+                </colgroup>
+                <thead>
+                  <tr className="text-[10px] uppercase tracking-wide">
+                    {CEK3F_TABLE.map((c, ci) => {
+                      const urut = c3fSort && c3fSort.k === c.k ? c3fSort.dir : null;
+                      return (
+                        <th
+                          key={c.k}
+                          className={
+                            "sticky top-0 z-20 whitespace-normal leading-[1.25] border-b-2 border-indigo-800 bg-indigo-600 px-3 py-2 text-center font-bold text-white " +
+                            (ci === 0 ? "sticky left-0 z-30 " : "")
+                          }
+                        >
+                          <button
+                            type="button"
+                            onClick={() => putarSort3f(c.k)}
+                            title="Urutkan A-Z / Z-A (klik berulang untuk mengubah arah)"
+                            className="inline-flex min-w-0 items-center justify-center gap-1 rounded-lg px-1.5 py-1 text-center leading-[1.25] transition hover:bg-indigo-500"
+                          >
+                            {c.label}
+                            {urut && (
+                              <span className="text-[8px] font-extrabold leading-none">
+                                {urut === "asc" ? "▲" : "▼"}
+                              </span>
+                            )}
+                          </button>
+                        </th>
+                      );
+                    })}
+                  </tr>
+                </thead>
+                <tbody>
+                  {c3fTampil.slice(0, c3fMax).map((r, i) => {
+                    /* baris bermasalah: stan terbalik (merah) / BUAT BA (kuning) */
+                    const merah =
+                      r.cekStanLwbp === "TERBALIK" || r.cekStanWbp === "TERBALIK" ||
+                      r.cekStanKvarh === "TERBALIK";
+                    const kuning = !merah && r.ba === "BUAT BA";
+                    return (
+                    <tr
+                      key={`${r.idpel}-${i}`}
+                      className={
+                        "group transition " +
+                        (merah ? "bg-red-100" : kuning ? "bg-amber-100" : "hover:bg-indigo-50/40")
+                      }
+                    >
+                      {CEK3F_TABLE.map((c, ci) => (
+                        <td
+                          key={c.k}
+                          className={
+                            "whitespace-nowrap border-b border-slate-100 px-3 py-2 " +
+                            (ci === 0
+                              ? "sticky left-0 z-10 shadow-[2px_0_0_0_#e2e8f0] " +
+                                (merah ? "bg-red-100" : kuning ? "bg-amber-100" : "bg-white group-hover:bg-indigo-50/60")
+                              : "") +
+                            (c.t === "txt" ? " text-left" : " text-right")
+                          }
+                        >
+                          {c.k === "nama" ? (
+                            <span className="block w-full truncate" title={r.nama}>
+                              {r.nama || "—"}
+                            </span>
+                          ) : c.k === "dlpd" || c.k === "dlpdKvarh" ? (
+                            <span className="block w-full truncate" title={String(r[c.k])}>
+                              {String(r[c.k]) || "—"}
+                            </span>
+                          ) : (
+                            c3fCell(r[c.k], c.t)
+                          )}
+                        </td>
+                      ))}
+                    </tr>
+                    );
+                  })}
+                  {c3fTampil.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan={CEK3F_TABLE.length}
+                        className="bg-white px-4 py-8 text-center text-xs font-semibold text-slate-400"
+                      >
+                        Tidak ada baris yang cocok dengan filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* penanda muat otomatis */}
+            {c3fMax < c3fTampil.length && (
+              <div ref={sentinel3fRef} className="flex items-center justify-center gap-2 py-3">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400" />
+                <span className="text-[11px] font-semibold text-slate-400">
+                  Memuat baris berikutnya…
+                </span>
+              </div>
+            )}
+          </>
+        )}
+
+        {!c3fDone && !c3fError && !c3fLoading && (
+          <div className="mt-4 flex items-center justify-center gap-2 rounded-xl bg-slate-50 py-8 ring-1 ring-slate-200">
+            <Layers className="h-5 w-5 text-slate-300" />
+            <p className="text-xs font-bold text-slate-400">Evaluasi 3 fasa belum disusun</p>
+          </div>
+        )}
+
+        {/* catatan rumus */}
+        <details className="mt-3 rounded-xl bg-slate-50/80 ring-1 ring-slate-200">
+          <summary className="cursor-pointer px-3 py-2 text-[11px] font-extrabold text-slate-600">
+            Rumus evaluasi 3 fasa (acuan: sheet EVALUASI CEK DPM F2)
+          </summary>
+          <div className="space-y-1.5 px-3 pb-3 text-[11px] leading-relaxed text-slate-600">
+            <p>3 FASA = tarif R2/R3/B2/B3/I2/I3/P2/P3/S2/dst. atau ada register WBP/kVArh — semua stan LWBP, WBP, dan KVARH dievaluasi.</p>
+            <p>TOTAL KWH = WBP PAKAI + LWBP PAKAI · KWH REK = MAX vs EMIN · BATAS KVARH = KWH REK × 0,62 · KELB KVARH = kelebihan di atas batas.</p>
+            <p>RP per tarif mengikuti tabel RPKWH acuan — RP REKENING = MAX(RP TOTAL KWH, RP TOTAL PAKAI); tarif di luar tabel → kolom RP kosong.</p>
+            <p>BA = BUAT BA bila rasio KVARH ≥ 2 DAN RP TOTAL PAKAI &gt; RP TOTAL KWH (berpotensi pasang meter kVArh / koreksi).</p>
+            <p>CEK FX memakai tabel MASTER FX acuan (daya → faktor kali); IDPEL FX ANOMALI ditandai ABAIKAN. PLG KVARH / OPT EMIN / PLTS ATAP dari daftar statis acuan.</p>
+            <p>KWH LALU = LWBP+WBP PAKAI bulan lalu (data AP2T/Sorek) · JN = KWH / DAYA × 1000 · KENAIKAN = (KWH REAL − KWH LALU) / KWH LALU.</p>
+          </div>
+        </details>
       </section>
       )}
 

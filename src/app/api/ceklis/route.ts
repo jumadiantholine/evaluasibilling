@@ -63,6 +63,18 @@ function txt(v: unknown): string {
   return String(v ?? "").replace(/\s+/g, " ").trim();
 }
 
+/* kode proses 51BWGxx dari data: AP2T 57 kolom menyimpan KDPROSES =
+   karakter pertama suffix + KDKELOMPOK = karakter kedua ("SK" = S+K);
+   OLAP menyimpan kode lengkap di kolom KDPROSESKLP */
+function kodeProsesOf(r: Record<string, unknown>): string {
+  let k = txt(r["KDPROSES"]) || txt(r["KDPROSESKLP"]);
+  if (!k) return "";
+  k = k.toUpperCase().replace(/^51BWG/, "").trim();
+  const g = txt(r["KDKELOMPOK"]).toUpperCase();
+  if (g && k.length === 1) k = k + g;
+  return k;
+}
+
 function getSupabase() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key =
@@ -119,6 +131,7 @@ export async function GET(req: NextRequest) {
     const sp = req.nextUrl.searchParams;
     const lalu = sp.get("lalu") ?? "";
     const ini = sp.get("ini") ?? "";
+    const kode = (sp.get("kode") ?? "").trim().toUpperCase();
     if (!/^\d{6}$/.test(lalu) || !/^\d{6}$/.test(ini)) {
       return NextResponse.json(
         { ok: false, rows: [], error: "Parameter lalu/ini wajib format YYYYMM." },
@@ -166,6 +179,24 @@ export async function GET(req: NextRequest) {
         },
         { status: 400 }
       );
+    }
+
+    /* ---------- 1b. filter kode proses (opsional) ---------- */
+    if (kode && kode !== "SEMUA") {
+      const sufiks = kode.replace(/^51BWG/, "");
+      for (const [idpel, r] of Array.from(dpmMap)) {
+        if (kodeProsesOf(r) !== sufiks) dpmMap.delete(idpel);
+      }
+      if (dpmMap.size === 0) {
+        return NextResponse.json(
+          {
+            ok: false,
+            rows: [],
+            error: `Tidak ada data DPM periode INI dengan kode proses ${kode}. Kode proses diambil dari kolom KDPROSES data AP2T / OLAP — pastikan data diambil dengan filter kode proses yang sesuai.`,
+          },
+          { status: 400 }
+        );
+      }
     }
 
     /* ---------- 2. sorek periode LALU (RPC per kelompok) ---------- */
@@ -363,6 +394,7 @@ export async function GET(req: NextRequest) {
         sorekLalu: sorekMap.size,
         dpmLalu: pakaiDpmLalu, // pembanding dari data DPM bulan lalu (AP2T)
         duplikat: Math.max(0, dpmBaris - dpmMap.size), // data ganda -> hanya satu dipakai
+        kode: kode || "SEMUA",
       },
       catatan: [
         "Rumus identik sheet EVALUASI file CEK DPM F2: KWH EMIN = DAYA×40/1000; KWH INI = MAX(KWH, KWH EMIN).",
@@ -373,6 +405,7 @@ export async function GET(req: NextRequest) {
         "CEK PECAHAN: DLPD 'J REKENING PECAHAN' → STAN PASANG = STAN CABUT = PD, selisih = GAMET.",
         "STAN PASANG GAMET TIDAK 0: SALAH bila STAN PASANG > 0.",
         "PECAHAN VS INI: SALAH bila STAN CABUT < STAN LALU atau STAN INI < STAN PASANG (baris tanpa stan cabut tidak diuji).",
+        `Kode proses: ${kode || "SEMUA"} — baris difilter dari kolom KDPROSES (data AP2T) / KDPROSESKLP (OLAP).`,
       ],
     });
   } catch (e) {
