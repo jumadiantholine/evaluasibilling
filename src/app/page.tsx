@@ -37,11 +37,14 @@ import * as XLSX from "xlsx";
    - MENU LOGIN NEW AP2T: buka tab newap2t.pln.co.id/crm/ dari
      aplikasi → userscript v1.7 di tab itu jadi JEMBATAN postMessage
      (count/page, token otomatis, origin di-whitelist) → aplikasi
-     mengambil data Monitoring Billing Detil LANGSUNG (paralel) dan
-     menyusunnya jadi Excel 57 kolom "pecahan kota" (semua STAN
-     LWBP/WBP/KVARH) siap diunggah. Host AP2T internal PLN —
-     server Vercel tak bisa menjangkaunya, jembatan browser-lah
-     jalurnya
+     mengambil data Monitoring Billing Detil LANGSUNG (paralel).
+     TUJUAN HASIL: (a) MASUK DATABASE OTOMATIS — default: baris
+     dikirim ke /api/upload-center (protokol chunk+gzip) sebagai
+     DPM periode INI, BLTH otomatis dari thblrek (sesuai bulannya),
+     bulan sama mengganti data lama; (b) unduh Excel 57 kolom
+     "pecahan kota" (semua STAN LWBP/WBP/KVARH) siap diunggah.
+     Host AP2T internal PLN — server Vercel tak bisa menjangkaunya,
+     jembatan browser-lah jalurnya
    - MENU AMBIL DATA AP2T: userscript AP2T Bulk Download
      v1.7 (Monitoring Billing Detil → Excel 57 kolom template
      "pecahan kota", semua STAN LWBP/WBP/KVARH, token otomatis,
@@ -837,7 +840,9 @@ export default function HomePage() {
   const [ebPct, setEbPct] = useState(0);
   const [ebTeks, setEbTeks] = useState("");
   const [ebLog, setEbLog] = useState<string[]>([]);
-  const [ebDone, setEbDone] = useState<{ n: number; file: string } | null>(null);
+  const [ebDone, setEbDone] = useState<{ n: number; file: string | null; blth?: string } | null>(null);
+  /* tujuan hasil ambil data: langsung masuk database (default) / unduh Excel */
+  const [ebMode, setEbMode] = useState<"db" | "file">("db");
 
   const ebLogPush = useCallback((s: string) => {
     setEbLog((old) => [...old.slice(-140), `[${new Date().toLocaleTimeString("id-ID")}] ${s}`]);
@@ -1021,7 +1026,7 @@ export default function HomePage() {
                 const frac = (i + got / totalPages) / units.length;
                 const secs = (Date.now() - t0) / 1000;
                 const eta = frac > 0.01 ? Math.round((secs / frac) * (1 - frac)) : NaN;
-                setEbPct(frac * 100);
+                setEbPct(frac * (ebMode === "db" ? 80 : 100));
                 setEbTeks(
                   `unitup ${ebULabel(u)} [${i + 1}/${units.length}] — hal ${got}/${totalPages} · ${nf.format(all.length)} baris` +
                     (isFinite(eta) ? ` · sisa ±${eta >= 60 ? Math.round(eta / 60) + " mnt" : eta + " dtk"}` : "")
@@ -1037,22 +1042,107 @@ export default function HomePage() {
         }
       }
       if (ebStop.current) throw new Error("DIHENTIKAN");
-      setEbTeks(`Menyusun Excel (${nf.format(all.length)} baris)…`);
-      ebLogPush(`Menyusun Excel (${nf.format(all.length)} baris)…`);
-      const aoa: (string | number | null)[][] = [AP2T_COLS];
-      for (const r of all) aoa.push(ap2tMapRow(r));
-      const ws = XLSX.utils.aoa_to_sheet(aoa);
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, "Sheet1");
-      const nama =
-        `billing-${ebThblrek || "data"}-` +
-        (units.length === 1 && units[0] ? "unitup" + units[0] : "up3") +
-        `-${all.length}baris.xlsx`;
-      XLSX.writeFile(wb, nama);
-      setEbDone({ n: all.length, file: nama });
-      setEbPct(100);
-      setEbTeks(`SELESAI · ${nf.format(all.length)} baris → ${nama}`);
-      ebLogPush(`SELESAI: ${nf.format(all.length)} baris → ${nama}`);
+      if (all.length === 0) throw new Error("0 baris ditemukan untuk filter ini — ubah filter lalu ulangi.");
+
+      /* susun baris API AP2T -> objek per kolom template (57 kolom) */
+      const objRows: Record<string, unknown>[] = all.map((r) => {
+        const arr = ap2tMapRow(r);
+        const o: Record<string, unknown> = {};
+        AP2T_COLS.forEach((h, j) => {
+          o[h] = arr[j];
+        });
+        return o;
+      });
+      const blthPakai =
+        dominantBlth(objRows) ?? (/^\d{6}$/.test(ebThblrek) ? ebThblrek : "");
+
+      if (ebMode === "db") {
+        /* ---- MODE DATABASE: kirim langsung ke /api/upload-center ---- */
+        if (!blthPakai) {
+          throw new Error("Bulan data (BLTH) tidak terbaca dari baris — isi kolom thblrek lalu ulangi.");
+        }
+        ebLogPush(
+          `Menyimpan ke database: ${nf.format(objRows.length)} baris · BLTH ${blthPakai} (otomatis dari data) · jenis DPM periode INI`
+        );
+        const uploadGroup =
+          typeof crypto !== "undefined" && "randomUUID" in crypto
+            ? crypto.randomUUID()
+            : `eb${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+        /* nama file STABIL per bulan → ambil ulang bulan sama mengganti data lama */
+        const filename = `AP2T ${blthPakai} · Monitoring Billing Detil`;
+        const CHUNK = typeof CompressionStream !== "undefined" ? 25000 : 6000;
+        const nBagian = Math.max(1, Math.ceil(objRows.length / CHUNK));
+        let terkirim = 0;
+        for (let i = 0; i < nBagian; i++) {
+          if (ebStop.current) throw new Error("DIHENTIKAN");
+          const bagian = objRows.slice(i * CHUNK, (i + 1) * CHUNK);
+          const payload = {
+            blth: blthPakai,
+            filename,
+            sheet: "AP2T",
+            headers: AP2T_COLS,
+            rows: bagian,
+            chunkIndex: i,
+            totalChunks: nBagian,
+            uploadGroup,
+            jenisPaksa: "DPM",
+          };
+          const bytes = new TextEncoder().encode(JSON.stringify(payload));
+          const gz = await gzipU8(bytes);
+          setEbTeks(`Menyimpan ke database · bagian ${i + 1}/${nBagian} · ${nf.format(bagian.length)} baris`);
+          const { status, text } = await xhrSend(
+            gz ?? bytes,
+            {
+              "Content-Type": "application/octet-stream",
+              "x-upl-chunk": "1",
+              "x-upl-gz": gz ? "1" : "0",
+            },
+            () => {}
+          );
+          let json: { ok?: boolean; error?: string; rowCount?: number } = { ok: false };
+          try {
+            json = JSON.parse(text);
+          } catch {
+            /* pakai default */
+          }
+          if (status >= 200 && status < 300 && json.ok) {
+            terkirim += json.rowCount ?? bagian.length;
+          } else {
+            throw new Error(json.error ?? `Bagian ${i + 1}/${nBagian} gagal disimpan (HTTP ${status}). Coba lagi.`);
+          }
+          setEbPct(80 + Math.round(((i + 1) / nBagian) * 20));
+        }
+        setEbDone({ n: terkirim, file: null, blth: blthPakai });
+        setEbPct(100);
+        setEbTeks(`SELESAI · ${nf.format(terkirim)} baris masuk DATABASE · BLTH ${blthPakai} · DPM periode INI`);
+        ebLogPush(
+          `SELESAI: ${nf.format(terkirim)} baris masuk database · BLTH ${blthPakai} · jenis DPM. Siap dipakai Ceklis Evaluasi (periode INI = ${blthPakai}).`
+        );
+        try {
+          refreshHistory();
+          refreshRows();
+        } catch {
+          /* riwayat dimuat ulang saat pindah menu */
+        }
+      } else {
+        /* ---- MODE FILE: susun Excel seperti biasa ---- */
+        setEbTeks(`Menyusun Excel (${nf.format(all.length)} baris)…`);
+        ebLogPush(`Menyusun Excel (${nf.format(all.length)} baris)…`);
+        const aoa: (string | number | null)[][] = [AP2T_COLS];
+        for (const r of all) aoa.push(ap2tMapRow(r));
+        const ws = XLSX.utils.aoa_to_sheet(aoa);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, "Sheet1");
+        const nama =
+          `billing-${ebThblrek || "data"}-` +
+          (units.length === 1 && units[0] ? "unitup" + units[0] : "up3") +
+          `-${all.length}baris.xlsx`;
+        XLSX.writeFile(wb, nama);
+        setEbDone({ n: all.length, file: nama });
+        setEbPct(100);
+        setEbTeks(`SELESAI · ${nf.format(all.length)} baris → ${nama}`);
+        ebLogPush(`SELESAI: ${nf.format(all.length)} baris → ${nama}`);
+      }
     } catch (e) {
       const msg = String((e as Error)?.message || e);
       if (msg === "DIHENTIKAN") {
@@ -1065,7 +1155,7 @@ export default function HomePage() {
     } finally {
       setEbRun(false);
     }
-  }, [ebRun, ebStat, ebUnitsTerpilih, ebKlps, ebThblrek, ebTarif, ebDaya, ebPosting, ebPar, ebReq, ebFilterNow, ebLogPush]);
+  }, [ebRun, ebStat, ebUnitsTerpilih, ebKlps, ebThblrek, ebTarif, ebDaya, ebPosting, ebPar, ebReq, ebFilterNow, ebLogPush, ebMode]);
 
   const ebToggle = (list: string[], setList: (v: string[]) => void, v: string) => {
     if (v === "SEMUA") {
@@ -3135,7 +3225,57 @@ export default function HomePage() {
           </div>
         </div>
 
-        {/* langkah 3: ambil */}
+        {/* langkah 3: tujuan hasil (database otomatis / excel) */}
+        <div className="mt-3 rounded-xl bg-gradient-to-r from-emerald-50 to-teal-50 p-3.5 ring-1 ring-emerald-200">
+          <p className="text-xs font-bold text-slate-800">3 · Tujuan hasil — mau ke mana data yang diambil?</p>
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setEbMode("db")}
+              disabled={ebRun}
+              className={
+                "flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-[11px] font-extrabold transition disabled:cursor-not-allowed " +
+                (ebMode === "db"
+                  ? "bg-gradient-to-r from-emerald-600 to-green-600 text-white shadow-lg shadow-emerald-600/30"
+                  : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50")
+              }
+            >
+              <Database className="h-4 w-4" />
+              MASUK DATABASE OTOMATIS
+            </button>
+            <button
+              type="button"
+              onClick={() => setEbMode("file")}
+              disabled={ebRun}
+              className={
+                "flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-[11px] font-extrabold transition disabled:cursor-not-allowed " +
+                (ebMode === "file"
+                  ? "bg-gradient-to-r from-sky-600 to-blue-700 text-white shadow-lg shadow-blue-600/30"
+                  : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50")
+              }
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              Unduh Excel saja
+            </button>
+          </div>
+          <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
+            {ebMode === "db" ? (
+              <>
+                Data langsung <b>masuk database aplikasi</b> (jenis <b>DPM — periode INI</b>) dengan{" "}
+                <b>BLTH otomatis dari isi data</b> (kolom thblrek) — sesuai bulannya, tanpa unduh &amp;
+                unggah manual. Setelah selesai langsung bisa <b>Ceklis Evaluasi</b>. Mengambil ulang
+                bulan yang sama <b>mengganti</b> data lama (tidak dobel).
+              </>
+            ) : (
+              <>
+                Data disusun jadi file Excel 57 kolom "pecahan kota" lalu terunduh — unggah manual
+                lewat menu <b>Unggah Data</b> bila perlu.
+              </>
+            )}
+          </p>
+        </div>
+
+        {/* langkah 4: ambil */}
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <button
             type="button"
@@ -3152,8 +3292,8 @@ export default function HomePage() {
             disabled={ebRun || !ebStat?.adaToken}
             className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-green-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-lg shadow-emerald-600/30 transition hover:from-emerald-700 hover:to-green-700 disabled:cursor-not-allowed disabled:from-slate-300 disabled:to-slate-300 disabled:shadow-none"
           >
-            <Download className="h-4 w-4" />
-            Mulai Ambil Data
+            {ebMode === "db" ? <Database className="h-4 w-4" /> : <Download className="h-4 w-4" />}
+            {ebMode === "db" ? "Mulai Ambil → Masuk Database" : "Mulai Ambil → Unduh Excel"}
           </button>
           {ebRun && (
             <button
@@ -3186,12 +3326,23 @@ export default function HomePage() {
         {ebDone && !ebRun && (
           <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-emerald-50 p-3.5 ring-1 ring-emerald-200">
             <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
-            <p className="min-w-[220px] flex-1 text-xs leading-relaxed text-emerald-900">
-              <b>{nf.format(ebDone.n)} baris</b> berhasil diambil → file{" "}
-              <code className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold">{ebDone.file}</code>{" "}
-              terunduh (format 57 kolom "pecahan kota", semua STAN LWBP/WBP/KVARH).
-              Lanjut: menu <b>Unggah Data</b> → pilih jenis <b>DPM — periode INI</b> (atau SOREK untuk bulan lalu).
-            </p>
+            {ebDone.file ? (
+              <p className="min-w-[220px] flex-1 text-xs leading-relaxed text-emerald-900">
+                <b>{nf.format(ebDone.n)} baris</b> berhasil diambil → file{" "}
+                <code className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold">{ebDone.file}</code>{" "}
+                terunduh (format 57 kolom "pecahan kota", semua STAN LWBP/WBP/KVARH).
+                Lanjut: menu <b>Unggah Data</b> → pilih jenis <b>DPM — periode INI</b> (atau SOREK untuk bulan lalu).
+              </p>
+            ) : (
+              <p className="min-w-[220px] flex-1 text-xs leading-relaxed text-emerald-900">
+                <b>{nf.format(ebDone.n)} baris</b> otomatis <b>masuk database</b> sebagai{" "}
+                <b>DPM — periode INI</b> dengan BLTH{" "}
+                <code className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold">{ebDone.blth}</code>{" "}
+                (otomatis dari thblrek — sesuai bulannya; semua STAN LWBP/WBP/KVARH tersimpan).
+                Lanjut: langsung <b>Ceklis Evaluasi</b> (pilih periode INI = bulan tersebut) atau cek menu <b>Data</b>.
+                Ambil ulang bulan yang sama akan mengganti data ini.
+              </p>
+            )}
           </div>
         )}
 
@@ -3221,7 +3372,8 @@ export default function HomePage() {
               <li>Tab AP2T harus <b>tetap terbuka</b> selama mengambil data (boleh di belakang tab).</li>
               <li>Buka aplikasi ini di browser/komputer yang sama &amp; berada di jaringan PLN.</li>
               <li>Token kedaluwarsa? Login ulang di tab AP2T, lalu klik "Mulai Ambil Data" lagi.</li>
-              <li>Alur lengkap: <b>Login New AP2T</b> → <b>Unggah Data</b> → <b>Ceklis Evaluasi</b>.</li>
+              <li>Mode <b>MASUK DATABASE OTOMATIS</b>: data masuk sebagai DPM periode INI, BLTH otomatis dari thblrek — alur jadi <b>Login New AP2T → Ceklis Evaluasi</b> (tanpa unduh/unggah manual).</li>
+              <li>Mode <b>Unduh Excel saja</b>: alur lama <b>Login New AP2T</b> → <b>Unggah Data</b> → <b>Ceklis Evaluasi</b>.</li>
             </ul>
           </div>
         </details>
