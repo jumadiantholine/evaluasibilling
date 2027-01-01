@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         AP2T Bulk Download – Monitoring Billing Detil
 // @namespace    ap2t-billing-bulk
-// @version      1.7
-// @description  Unduh SEMUA baris Monitoring Billing Detil AP2T → Excel (.xlsx) format template (pecahan kota), paralel & cepat, token OTOMATIS. SEMUA filter berupa dropdown (bisa cari, multi-pilih, nilai kustom): unitup, kode proses (8 pilihan), tarif, daya, posting billing. v1.7: mode JEMBATAN aplikasi Evaluasi Billing (menu Login New AP2T) — ambil data langsung dari aplikasi.
+// @version      1.8
+// @description  Unduh SEMUA baris Monitoring Billing Detil AP2T → Excel (.xlsx) format template (pecahan kota), paralel & cepat, token OTOMATIS. SEMUA filter berupa dropdown (bisa cari, multi-pilih, nilai kustom): unitup, kode proses (11 pilihan), tarif, daya, posting billing. v1.7: mode JEMBATAN aplikasi Evaluasi Billing (menu Login New AP2T) — ambil data langsung dari aplikasi. v1.8: kode proses tambahan 51BWGAI, 51BWGAR, 51BWGAM.
 // @match        https://newap2t.pln.co.id/*
 // @match        https://ap2t.pln.co.id/*
 // @noframes
@@ -15,7 +15,7 @@
      * Unitup      : multi-pilih — SEMUA, 51670, 51671, 51672, 51673, 51675
                      + riwayat + "Lainnya…" (ketik nilai baru)
      * Kode proses : multi-pilih — SEMUA, 51BWGBA, 51BWGBL, 51BWGP, 51BWGP1,
-                     51BWGSK, 51BWGAP, 51BWGH, 51BWGXX + "Lainnya…"
+                     51BWGSK, 51BWGAP, 51BWGAI, 51BWGAR, 51BWGAM, 51BWGH, 51BWGXX + "Lainnya…"
                      (kombinasi dikirim sebagai array ke API)
      * Tarif       : SEMUA + R1, R1M, R2, R3, B1, B2, B3, I1, I2, I3, P1,
                      P2, P3, S1, T1, T2, T3, L, C + "Lainnya…"
@@ -47,7 +47,7 @@
 
   /* ============ opsi dropdown ============ */
   var OPT_UNITS = ["SEMUA", "51670", "51671", "51672", "51673", "51675"];
-  var OPT_KLPS = ["SEMUA", "51BWGBA", "51BWGBL", "51BWGP", "51BWGP1", "51BWGSK", "51BWGAP", "51BWGH", "51BWGXX"];
+  var OPT_KLPS = ["SEMUA", "51BWGBA", "51BWGBL", "51BWGP", "51BWGP1", "51BWGSK", "51BWGAP", "51BWGAI", "51BWGAR", "51BWGAM", "51BWGH", "51BWGXX"];
   var OPT_TARIF = ["SEMUA", "R1", "R1M", "R2", "R3", "B1", "B2", "B3", "I1", "I2", "I3", "P1", "P2", "P3", "S1", "T1", "T2", "T3", "L", "C"];
   var OPT_DAYA = ["SEMUA", "450", "900", "1300", "2200", "3300", "4400", "5500", "6600", "7700", "11000", "13200", "16500", "22000", "33000", "41500", "53000", "66000", "106000", "200000"];
   var OPT_POSTING = ["SEMUA", "0", "1", "2", "3"];
@@ -1342,7 +1342,7 @@
         } catch (e) {}
       }
       window.opener.postMessage({
-        type: "EB-HELLO", versi: "1.7", adaToken: !!bestToken(),
+        type: "EB-HELLO", versi: "1.8", adaToken: !!bestToken(),
         tokenExp: expTxt, url: location.origin + location.pathname,
       }, "*");
     } catch (e) {}
@@ -1432,7 +1432,7 @@
   /* API internal (untuk pengujian) */
   if (typeof window !== "undefined") {
     window.__AP2T_DL__ = {
-      version: "1.7",
+      version: "1.8",
       downloadAll: downloadAll,
       flattenRs: flattenRs,
       buildCSV: buildCSV,

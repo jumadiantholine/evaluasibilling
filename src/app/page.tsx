@@ -163,7 +163,7 @@ function fmtSize(bytes: number): string {
 const AP2T_URL_CRM = "https://newap2t.pln.co.id/crm/#eb-bridge";
 const AP2T_ORIGINS = ["https://newap2t.pln.co.id", "https://ap2t.pln.co.id"];
 const AP2T_UNITS = ["51670", "51671", "51672", "51673", "51675"];
-const AP2T_KLPS = ["51BWGBA", "51BWGBL", "51BWGP", "51BWGP1", "51BWGSK", "51BWGAP", "51BWGH", "51BWGXX"];
+const AP2T_KLPS = ["51BWGBA", "51BWGBL", "51BWGP", "51BWGP1", "51BWGSK", "51BWGAP", "51BWGAI", "51BWGAR", "51BWGAM", "51BWGH", "51BWGXX"];
 const AP2T_TARIF = ["SEMUA", "R1", "R1M", "R2", "R3", "B1", "B2", "B3", "I1", "I2", "I3", "P1", "P2", "P3", "S1", "T1", "T2", "T3", "L", "C"];
 const AP2T_DAYA = ["SEMUA", "450", "900", "1300", "2200", "3300", "4400", "5500", "6600", "7700", "11000", "13200", "16500", "22000", "33000", "41500", "53000", "66000", "106000", "200000"];
 const AP2T_POSTING = ["SEMUA", "0", "1", "2", "3"];
@@ -908,7 +908,7 @@ export default function HomePage() {
         const id = "r" + Math.random().toString(36).slice(2, 10);
         const timer = setTimeout(() => {
           ebPend.current.delete(id);
-          resolve({ type: "EB-RES", id, ok: false, error: "TIMEOUT", pesan: "Tab AP2T tidak menjawab dalam 3 menit — periksa tab & userscript v1.7." });
+          resolve({ type: "EB-RES", id, ok: false, error: "TIMEOUT", pesan: "Tab AP2T tidak menjawab dalam 3 menit — periksa tab & userscript (v1.7+)." });
         }, 180000);
         ebPend.current.set(id, { resolve, timer });
         try {
@@ -3063,13 +3063,13 @@ export default function HomePage() {
         </div>
 
         {/* syarat userscript */}
-        {(!ebStat || ebStat.versi !== "1.7") && (
+        {(!ebStat || (ebStat.versi !== "1.7" && ebStat.versi !== "1.8")) && (
           <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl bg-amber-50 p-3 ring-1 ring-amber-200">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
             <p className="min-w-[220px] flex-1 text-[11px] leading-relaxed text-amber-900">
-              {ebStat && ebStat.versi && ebStat.versi !== "1.7"
-                ? `Userscript di tab AP2T masih v${ebStat.versi} — perbarui ke v1.7: buka menu "Ambil Data AP2T" di aplikasi ini, unduh & pasang ulang, kemudian muat ulang tab AP2T.`
-                : "Jembatan butuh userscript v1.7 terpasang di browser (sekali saja). Ambil di menu \"Ambil Data AP2T\" → Unduh Userscript → pasang di Tampermonkey → muat ulang tab AP2T."}
+              {ebStat && ebStat.versi && ebStat.versi !== "1.7" && ebStat.versi !== "1.8"
+                ? `Userscript di tab AP2T masih v${ebStat.versi} — perbarui ke v1.8: buka menu "Ambil Data AP2T" di aplikasi ini, unduh & pasang ulang, kemudian muat ulang tab AP2T.`
+                : "Jembatan butuh userscript v1.7+ terpasang di browser (sekali saja; v1.8 terbaru menambah kode proses baru). Ambil di menu \"Ambil Data AP2T\" → Unduh Userscript → pasang di Tampermonkey → muat ulang tab AP2T."}
             </p>
           </div>
         )}
@@ -3363,12 +3363,12 @@ export default function HomePage() {
               Server AP2T (<code className="rounded bg-slate-200 px-1 py-0.5 text-[10px]">newap2t.pln.co.id</code>)
               hanya dikenal di <b>jaringan internal PLN</b> — aplikasi ini (Vercel) tidak dapat
               menjangkaunya langsung. Karena itu menu ini memakai <b>jembatan browser</b>: tab
-              AP2T yang Anda buka dari sini berisi userscript v1.7 yang menjawab perintah
+              AP2T yang Anda buka dari sini berisi userscript v1.7+ yang menjawab perintah
               aplikasi (postMessage, origin di-whitelist) dan mengambil data dengan hak
               akses <b>akun AP2T Anda sendiri</b>.
             </p>
             <ul className="mt-2 list-disc space-y-1 pl-5">
-              <li>Userscript <b>v1.7</b> harus terpasang (menu Ambil Data AP2T) — sekali saja per komputer.</li>
+              <li>Userscript <b>v1.7+</b> harus terpasang (menu Ambil Data AP2T — v1.8 terbaru) — sekali saja per komputer.</li>
               <li>Tab AP2T harus <b>tetap terbuka</b> selama mengambil data (boleh di belakang tab).</li>
               <li>Buka aplikasi ini di browser/komputer yang sama &amp; berada di jaringan PLN.</li>
               <li>Token kedaluwarsa? Login ulang di tab AP2T, lalu klik "Mulai Ambil Data" lagi.</li>
@@ -3399,7 +3399,7 @@ export default function HomePage() {
             </div>
           </div>
           <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-extrabold text-amber-700 ring-1 ring-amber-200">
-            v1.7
+            v1.8
           </span>
         </div>
 
@@ -3415,6 +3415,17 @@ export default function HomePage() {
           menu &ldquo;Unggah Data&rdquo; aplikasi ini (pilih jenis{" "}
           <b>DPM — periode INI</b> atau <b>SOREK — periode LALU</b>).
         </p>
+
+        {/* v1.8: kode proses tambahan */}
+        <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl bg-amber-50 p-3 ring-1 ring-amber-200">
+          <Zap className="h-4 w-4 shrink-0 text-amber-600" />
+          <p className="min-w-[220px] flex-1 text-[11px] leading-relaxed text-amber-900">
+            <b>BARU di v1.8 — kode proses tambahan:</b> 51BWGAI, 51BWGAR, 51BWGAM
+            kini tersedia di dropdown kode proses — baik di panel userscript (halaman AP2T)
+            maupun di menu <b>Login New AP2T</b> aplikasi ini (51BWGAP sudah tersedia sebelumnya).
+            Pasang ulang userscript untuk memutakhirkan panelnya.
+          </p>
+        </div>
 
         {/* v1.7: bridge */}
         <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl bg-sky-50 p-3 ring-1 ring-sky-200">
@@ -3514,7 +3525,7 @@ export default function HomePage() {
                 <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-lg bg-sky-100 text-[10px] font-black text-sky-700">5</span>
                 <span>
                   Atur filter (semuanya dropdown): <b>unitup multi-pilih</b>{" "}
-                  (51670–51675), <b>kode proses</b> (8 pilihan), tarif, daya,
+                  (51670–51675), <b>kode proses</b> (11 pilihan), tarif, daya,
                   posting billing, bulan rekening. Klik{" "}
                   <b>&ldquo;Cek jumlah&rdquo;</b> dulu bila ingin tahu total baris.
                 </span>
