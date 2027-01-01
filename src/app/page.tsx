@@ -3280,10 +3280,11 @@ export default function HomePage() {
           <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
             {ebMode === "db" ? (
               <>
-                Data langsung <b>masuk database aplikasi</b> (jenis <b>DPM — periode INI</b>) dengan{" "}
-                <b>BLTH otomatis dari isi data</b> (kolom thblrek) — sesuai bulannya, tanpa unduh &amp;
-                unggah manual. Setelah selesai langsung bisa <b>Ceklis Evaluasi</b>. Mengambil ulang
-                bulan yang sama <b>mengganti</b> data lama (tidak dobel).
+                Data langsung <b>masuk database aplikasi</b> (jenis <b>DPM</b>, dengan{" "}
+                <b>BLTH otomatis dari isi data</b> kolom thblrek) — sesuai bulannya, tanpa unduh &amp;
+                unggah manual. Data <b>bulan ini</b> dipakai Ceklis Evaluasi sebagai <b>DPM periode
+                INI</b>; data <b>bulan lalu</b> otomatis jadi <b>pembanding</b> (menggantikan SOREK).
+                Mengambil ulang bulan yang sama <b>mengganti</b> data lama (tidak dobel).
               </>
             ) : (
               <>
@@ -3432,7 +3433,9 @@ export default function HomePage() {
           dan MSG. File hasilnya{" "}
           <b className="font-extrabold text-red-700">siap langsung diunggah</b> ke
           menu &ldquo;Unggah Data&rdquo; aplikasi ini (pilih jenis{" "}
-          <b>DPM — periode INI</b> atau <b>SOREK — periode LALU</b>).
+          <b>DPM — periode INI</b>). Data bulan LALU tidak perlu diunggah — cukup
+          ambil lewat menu <b>Login New AP2T</b> (mode MASUK DATABASE OTOMATIS):
+          otomatis jadi pembanding di Ceklis Evaluasi.
         </p>
 
         {/* v1.8: kode proses tambahan */}
