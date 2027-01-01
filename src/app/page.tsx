@@ -57,10 +57,10 @@ import * as XLSX from "xlsx";
    - Format BARU didukung: OLAP "Monitoring Billing Detail"
      (86 kolom, THBLREK, semua stan LWBP/WBP/KVARH, DLPD, MSG)
    - MENU PESAN/MESSAGE: papan pesan internal (API /api/pesan)
-   - Tampilan MINIMALIS: satu menu upload (Sorek/DPM otomatis atau
-     pilih manual — file OLAP yang sama bisa jadi SOREK periode
-     LALU atau DPM periode INI), rekap Sorek ringkas, riwayat
-     upload ringkas + HAPUS DATA
+   - Tampilan MINIMALIS: satu menu upload DPM (otomatis / DPM —
+     periode INI; pilihan SOREK DIHAPUS — data bulan lalu diambil
+     lewat Login New AP2T, masuk database otomatis), rekap Sorek
+     ringkas, riwayat upload ringkas + HAPUS DATA
    - CEKLIS EVALUASI: rumus persis Excel CEK DPM F2 (DAYA LALU
      dari Sorek), data SEMUA ditampilkan (ganda pakai satu)
    - Periode perbandingan CEKLIS dibatasi 3 BULAN SAJA:
@@ -758,6 +758,7 @@ export default function HomePage() {
   /* ---- rekap sorek + jumlah baris DPM ---- */
   const [dpmBaris, setDpmBaris] = useState(0);
   const [sorekRekap, setSorekRekap] = useState<SorekRekap[]>([]);
+  const [dpmRekap, setDpmRekap] = useState<SorekRekap[]>([]);
 
   /* ---- ceklis evaluasi (default: LALU = bulan lalu, INI = bulan ini) ---- */
   const [cekLalu, setCekLalu] = useState<string>(months3[0]?.value ?? "");
@@ -769,7 +770,7 @@ export default function HomePage() {
     fasa1: 0, fasa3: 0, wbp: 0, kvarh: 0, msg: 0,
   });
   const [cekSumber, setCekSumber] = useState<{
-    dpmIni: number; dpmUnik: number; sorekLalu: number; duplikat: number;
+    dpmIni: number; dpmUnik: number; sorekLalu: number; dpmLalu: number; duplikat: number;
   } | null>(null);
   const [cekLoading, setCekLoading] = useState(false);
   const [cekError, setCekError] = useState<string | null>(null);
@@ -1206,9 +1207,11 @@ export default function HomePage() {
         ok?: boolean;
         rows?: { blth: string; idpel: string }[];
         sorekRekap?: SorekRekap[];
+        dpmRekap?: SorekRekap[];
       };
       setDpmBaris((json.rows ?? []).length);
       setSorekRekap(json.sorekRekap ?? []);
+      setDpmRekap(json.dpmRekap ?? []);
     } catch {
       /* biarkan rekap kosong */
     }
@@ -1511,7 +1514,7 @@ export default function HomePage() {
         ok?: boolean;
         rows?: CeklisRow[];
         ringkasan?: typeof cekRing;
-        sumber?: { dpmIni: number; dpmUnik: number; sorekLalu: number; duplikat?: number };
+        sumber?: { dpmIni: number; dpmUnik: number; sorekLalu: number; dpmLalu?: number; duplikat?: number };
         error?: string;
       };
       if (json.ok === false) {
@@ -1535,6 +1538,7 @@ export default function HomePage() {
                 dpmIni: s.dpmIni,
                 dpmUnik: s.dpmUnik,
                 sorekLalu: s.sorekLalu,
+                dpmLalu: s.dpmLalu ?? 0,
                 duplikat: s.duplikat ?? s.dpmIni - s.dpmUnik,
               }
             : null
@@ -1904,9 +1908,10 @@ export default function HomePage() {
 
   const sorekStatus = useMemo(() => {
     const totalPlg = sorekRekap.reduce((s, r) => s + r.baris, 0);
-    const untukLalu = sorekRekap.find((r) => r.blth === cekLalu) ?? null;
-    return { totalPlg, untukLalu };
-  }, [sorekRekap, cekLalu]);
+    const sorLalu = sorekRekap.find((r) => r.blth === cekLalu) ?? null;
+    const dpmLalu = dpmRekap.find((r) => r.blth === cekLalu) ?? null;
+    return { totalPlg, sorLalu, dpmLalu };
+  }, [sorekRekap, dpmRekap, cekLalu]);
 
   /* riwayat dikelompokkan: satu baris per unggahan (chunk digabung) */
   const riwayatGrup = useMemo(() => {
@@ -1979,7 +1984,7 @@ export default function HomePage() {
     { key: "FASA1", label: "1 FASA", n: cekRing.fasa1, kelas: "bg-slate-100 text-slate-600 hover:bg-slate-200" },
     { key: "FASA3", label: "3 FASA", n: cekRing.fasa3, kelas: "bg-indigo-100 text-indigo-700 hover:bg-indigo-200" },
     { key: "MSGA", label: "MSG ≠ 0", n: cekRing.msg, kelas: "bg-red-100 text-red-700 hover:bg-red-200" },
-    { key: "SOREK0", label: "TANPA SOREK", n: cekRing.tanpaSorek, kelas: "bg-slate-100 text-slate-600 hover:bg-slate-200" },
+    { key: "SOREK0", label: "TANPA DATA LALU", n: cekRing.tanpaSorek, kelas: "bg-slate-100 text-slate-600 hover:bg-slate-200" },
   ];
 
   return (
@@ -2062,7 +2067,7 @@ export default function HomePage() {
                 Ceklis Evaluasi
               </h3>
               <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                Rumus CEK DPM F2 · Sorek lalu vs DPM ini · 3 bulan: lalu · ini · depan
+                Rumus CEK DPM F2 · data lalu (Sorek/AP2T) vs DPM ini · 3 bulan
               </p>
             </div>
           </div>
@@ -2075,7 +2080,7 @@ export default function HomePage() {
               value={cekLalu}
               onChange={(e) => setCekLalu(e.target.value)}
               className="appearance-none rounded-xl border-2 border-slate-200 bg-slate-50 px-3 py-2 pr-7 text-xs font-bold text-slate-800 outline-none transition focus:border-slate-500 focus:bg-white"
-              title="Periode LALU (Sorek) — pilihan terbatas 3 bulan: bulan lalu / bulan ini / bulan depan"
+              title="Periode LALU (Sorek / data AP2T bulan lalu) — pilihan terbatas 3 bulan: bulan lalu / bulan ini / bulan depan"
             >
               {months3.map((m) => (
                 <option key={m.value} value={m.value}>
@@ -2118,15 +2123,20 @@ export default function HomePage() {
               </>
             )}
           </button>
-          {sorekStatus.untukLalu ? (
+          {sorekStatus.sorLalu ? (
             <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-[10px] font-bold text-emerald-800 ring-1 ring-emerald-200">
               <CheckCircle2 className="h-3.5 w-3.5" />
-              Sorek {blthLabel(cekLalu)}: {nf.format(sorekStatus.untukLalu.baris)}
+              Sorek {blthLabel(cekLalu)}: {nf.format(sorekStatus.sorLalu.baris)} baris
+            </span>
+          ) : sorekStatus.dpmLalu ? (
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-[10px] font-bold text-emerald-800 ring-1 ring-emerald-200">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Data lalu {blthLabel(cekLalu)} (AP2T/DPM): {nf.format(sorekStatus.dpmLalu.baris)} baris
             </span>
           ) : (
             <span className="inline-flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[10px] font-bold text-amber-800 ring-1 ring-amber-200">
               <AlertTriangle className="h-3.5 w-3.5" />
-              Sorek periode LALU belum diunggah
+              Data periode LALU belum ada — ambil lewat menu Login New AP2T (bulan lalu)
             </span>
           )}
           {cekLalu === cekIni && (
@@ -2181,6 +2191,11 @@ export default function HomePage() {
               {cekSumber && cekSumber.duplikat > 0 && (
                 <span className="rounded-lg bg-slate-100 px-3 py-1.5 text-[11px] font-extrabold text-slate-500">
                   GANDA DIHAPUS: {nf.format(cekSumber.duplikat)}
+                </span>
+              )}
+              {cekSumber && cekSumber.dpmLalu > 0 && (
+                <span className="rounded-lg bg-emerald-100 px-3 py-1.5 text-[11px] font-extrabold text-emerald-700">
+                  PEMBANDING DARI DATA AP2T LALU: {nf.format(cekSumber.dpmLalu)}
                 </span>
               )}
             </div>
@@ -2643,8 +2658,12 @@ export default function HomePage() {
             <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Sumber DAYA LALU & KWH LALU</p>
           </div>
         </h3>
+        <p className="mt-1 text-[10.5px] leading-relaxed text-slate-500">
+          Data bulan lalu kini juga bisa dari <b>Login New AP2T</b> (masuk database otomatis —
+          dipakai Ceklis Evaluasi sebagai pembanding bila Sorek bulan itu tidak ada).
+        </p>
         {sorekRekap.length === 0 ? (
-          <p className="mt-2 text-[11px] font-bold text-slate-400">Sorek belum diunggah</p>
+          <p className="mt-2 text-[11px] font-bold text-slate-400">Belum ada data Sorek — tidak wajib: data bulan lalu cukup diambil lewat Login New AP2T</p>
         ) : (
           <div className="mt-2 flex flex-wrap gap-2">
             {sorekRekap
@@ -3331,7 +3350,7 @@ export default function HomePage() {
                 <b>{nf.format(ebDone.n)} baris</b> berhasil diambil → file{" "}
                 <code className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold">{ebDone.file}</code>{" "}
                 terunduh (format 57 kolom "pecahan kota", semua STAN LWBP/WBP/KVARH).
-                Lanjut: menu <b>Unggah Data</b> → pilih jenis <b>DPM — periode INI</b> (atau SOREK untuk bulan lalu).
+                Lanjut: menu <b>Unggah Data</b> → pilih jenis <b>DPM — periode INI</b>. Untuk pembanding bulan lalu: kembali ke menu ini, pilih bulan lalu, mode <b>MASUK DATABASE OTOMATIS</b>.
               </p>
             ) : (
               <p className="min-w-[220px] flex-1 text-xs leading-relaxed text-emerald-900">
@@ -3572,7 +3591,7 @@ export default function HomePage() {
             menghapus, atau mengirim data ke mana pun selain komputer Anda.
             Alur lengkap: <b>Ambil Data AP2T</b> (unduh Excel) →{" "}
             <b>Unggah Data</b> (upload ke aplikasi ini) →{" "}
-            <b>Ceklis Evaluasi</b> (bandingkan Sorek lalu vs DPM ini).
+            <b>Ceklis Evaluasi</b> (bandingkan data bulan lalu vs DPM ini).
           </p>
         </div>
 
@@ -3585,7 +3604,7 @@ export default function HomePage() {
 {`// ==UserScript==
 // @name         AP2T Bulk Download – Monitoring Billing Detil
 // @namespace    ap2t-billing-bulk
-// @version      1.7
+// @version      1.8
 // @description  Unduh SEMUA baris Monitoring Billing Detil AP2T
 //               → Excel (.xlsx) format template (pecahan kota),
 //               paralel & cepat, token OTOMATIS. SEMUA filter berupa
@@ -3610,7 +3629,7 @@ export default function HomePage() {
           </span>
           <div className="mr-2 leading-tight">
             <p className="text-sm font-extrabold tracking-tight text-slate-900">Unggah Data</p>
-            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Sorek / DPM / OLAP — otomatis atau pilih manual</p>
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">DPM / OLAP — otomatis atau pilih manual</p>
           </div>
 
           {/* BLTH */}
@@ -3631,8 +3650,8 @@ export default function HomePage() {
             <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           </div>
 
-          {/* JENIS: otomatis, atau pilih manual (file OLAP dipakai sebagai
-              SOREK periode LALU atau DPM periode INI) */}
+          {/* JENIS: otomatis, atau paksa DPM — pilihan SOREK dihapus
+              (data bulan lalu diambil lewat Login New AP2T) */}
           <div className="relative w-56">
             <Filter className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <select
@@ -3640,10 +3659,9 @@ export default function HomePage() {
               disabled={locked}
               onChange={(e) => setJenisPilih(e.target.value as JenisPilih)}
               className="w-full appearance-none rounded-xl border-2 border-slate-200 bg-slate-50 py-2.5 pl-9 pr-8 text-xs font-bold text-slate-800 outline-none transition focus:border-slate-500 focus:bg-white disabled:cursor-not-allowed"
-              title="Jenis data — file OLAP Monitoring Billing Detail bisa dipakai sebagai SOREK (periode lalu) atau DPM (periode ini)"
+              title="Jenis data — file OLAP Monitoring Billing Detail dipakai sebagai DPM periode INI (pilih DPM bila otomatis salah kenal); data bulan lalu: ambil lewat Login New AP2T"
             >
               <option value="otomatis">Jenis: Otomatis</option>
-              <option value="SOREK">SOREK — periode LALU</option>
               <option value="DPM">DPM — periode INI</option>
             </select>
             <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -3704,7 +3722,7 @@ export default function HomePage() {
             ) : (
               <>
                 <UploadCloud className="h-4 w-4 shrink-0" />
-                <span>Tarik file Excel ke sini / klik memilih (Sorek / DPM / OLAP)</span>
+                <span>Tarik file Excel ke sini / klik memilih (DPM / OLAP)</span>
               </>
             )}
           </div>
@@ -3729,15 +3747,11 @@ export default function HomePage() {
             )}
           </button>
 
-          {/* template */}
-          <a
-            href="/templates/template-sorek.xlsx"
-            download
-            className="flex h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 px-3 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50"
-          >
-            <FileDown className="h-3.5 w-3.5 text-emerald-600" />
-            Template Sorek
-          </a>
+          {/* catatan: data bulan lalu lewat Login New AP2T (pengganti upload SOREK) */}
+          <span className="flex h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 bg-sky-50/60 px-3 text-[11px] font-bold text-sky-700">
+            <LogIn className="h-3.5 w-3.5 text-sky-600" />
+            Data bulan lalu? → Login New AP2T
+          </span>
 
           {/* contoh format DPM/OLAP (Monitoring Billing Detail, 86 kolom,
               semua stan LWBP + WBP + KVARH) */}
@@ -3758,8 +3772,10 @@ export default function HomePage() {
           </summary>
           <div className="space-y-1.5 px-3 pb-3 text-[11px] leading-relaxed text-slate-600">
             <p>
-              <span className="font-extrabold text-emerald-700">SOREK</span> — rekening periode LALU:
-              kolom BLTH/BTH, IDPEL, TARIF, DAYA, JAMNYALA, PEMKWH.
+              <span className="font-extrabold text-emerald-700">Data bulan LALU (pengganti SOREK)</span> —
+              tidak perlu diunggah lagi: ambil lewat menu <b>Login New AP2T</b> dengan mode{" "}
+              <b>MASUK DATABASE OTOMATIS</b> (pilih bulan lalu) — otomatis jadi pembanding evaluasi.
+              File SOREK lama (BLTH/BTH, IDPEL, TARIF, DAYA, JAMNYALA, PEMKWH) tetap dikenali bila diunggah.
             </p>
             <p>
               <span className="font-extrabold text-sky-700">DPM lama</span> (rek NOP AMR) — kolom BLTH,

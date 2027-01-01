@@ -5,7 +5,9 @@ export const dynamic = "force-dynamic";
 
 /* ============================================================
    API UPLOAD ROWS - Data Explorer (filter gaya Excel)
-   GET : baris DPM terbaru (max 30 ribu) + REKAP SOREK per BLTH.
+   GET : baris DPM terbaru (max 30 ribu) + REKAP SOREK per BLTH
+         + REKAP DPM per BLTH (ringan, tanpa kolom data — dipakai
+         chip "data bulan lalu" di Ceklis Evaluasi).
          Baris Sorek tidak ditampilkan detail — cukup rekap
          (blth, jumlah pelanggan, jumlah file, waktu terakhir).
    ============================================================ */
@@ -154,11 +156,31 @@ export async function GET(_req: NextRequest) {
       }))
       .sort((a, b) => a.blth.localeCompare(b.blth));
 
+    /* ---------- 4. rekap DPM per BLTH (ringan, tanpa kolom data) ---------- */
+    const { data: dpmMeta, error: errDpm } = await supabase
+      .from("dpm_uploads")
+      .select("blth, row_count")
+      .eq("jenis", "DPM")
+      .order("id", { ascending: false })
+      .limit(500);
+    const dpmRekapMap = new Map<string, number>();
+    if (!errDpm) {
+      for (const d of dpmMeta ?? []) {
+        const k = String(d.blth ?? "");
+        if (!k) continue;
+        dpmRekapMap.set(k, (dpmRekapMap.get(k) ?? 0) + (d.row_count ?? 0));
+      }
+    }
+    const dpmRekap = Array.from(dpmRekapMap.entries())
+      .map(([blth, baris]) => ({ blth, baris }))
+      .sort((a, b) => a.blth.localeCompare(b.blth));
+
     return NextResponse.json({
       ok: true,
       rows,
       dibatasi,
       sorekRekap,
+      dpmRekap,
       sorekError: errSor ? String(errSor.message) : null,
     });
   } catch (e) {

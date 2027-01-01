@@ -44,7 +44,10 @@ export const maxDuration = 60;
        PEMKVARH, FAKM(→FKMKWH), DLPD lengkap dari OLAP, dan MSG.
        Semua stan diambil — pelanggan 1 FASA dievaluasi dari stan LWBP.
    - SOREK   : tabel sorek_rows (blth = periode LALU) via RPC
-               sorek_lookup(blth, idpels[]) per kelompok 500 IDPEL
+               sorek_lookup(blth, idpels[]) per kelompok 500 IDPEL.
+               Bila IDPEL tidak ada di SOREK (menu unggah SOREK sudah
+               dihapus), pembanding diambil dari data DPM bulan LALU
+               (kolom DAYA + LWBPPAKAI) — hasil Login New AP2T
    ============================================================ */
 
 const MAX_DPM_UPLOADS = 80; // baris luar dpm_uploads yang dibaca
@@ -185,6 +188,41 @@ export async function GET(req: NextRequest) {
       }
     }
 
+    /* ---------- 2b. data DPM bulan LALU (fallback pembanding) ----------
+       Menu unggah SOREK sudah dihapus — data bulan lalu cukup
+       diambil lewat Login New AP2T (masuk database sebagai DPM,
+       BLTH = bulan lalu). Untuk IDPEL yang tidak ada di sorek_rows,
+       DAYA LALU & KWH LALU diambil dari baris DPM bulan lalu
+       (kolom DAYA dan LWBPPAKAI/PEMKWH). Query hanya bila perlu. */
+    const dpmLaluMap = new Map<string, { daya: number; kwh: number }>();
+    let pakaiDpmLalu = 0;
+    if (idpels.some((i) => !sorekMap.has(i))) {
+      const { data: dpmLaluUps, error: errDpmLalu } = await supabase
+        .from("dpm_uploads")
+        .select("id, data")
+        .eq("blth", lalu)
+        .eq("jenis", "DPM")
+        .order("id", { ascending: true })
+        .limit(MAX_DPM_UPLOADS);
+      if (errDpmLalu) {
+        return NextResponse.json(
+          { ok: false, rows: [], error: "DPM LALU: " + String(errDpmLalu.message) },
+          { status: 500 }
+        );
+      }
+      for (const u of dpmLaluUps ?? []) {
+        const arr = Array.isArray(u.data) ? (u.data as Record<string, unknown>[]) : [];
+        for (const r of arr) {
+          const idpelLalu = txt(r["IDPEL"]);
+          if (!idpelLalu) continue;
+          dpmLaluMap.set(idpelLalu, {
+            daya: num(r["DAYA"]),
+            kwh: num(r["LWBPPAKAI"] || r["PEMKWH"]),
+          });
+        }
+      }
+    }
+
     /* ---------- 3. hitung rumus EVALUASI per baris DPM ---------- */
     const rows: CeklisRow[] = [];
     for (const [idpel, r] of dpmMap) {
@@ -225,8 +263,17 @@ export async function GET(req: NextRequest) {
       const cekStan = stanIni >= stanLalu ? "BENAR" : "TERBALIK"; // R
 
       const sor = sorekMap.get(idpel) ?? null;
-      const dayaLalu = sor && sor.daya != null ? num(sor.daya) : null; // S
-      const kwhLalu = sor && sor.pemkwh != null ? num(sor.pemkwh) : 0; // T
+      let dayaLalu = sor && sor.daya != null ? num(sor.daya) : null; // S
+      let kwhLalu = sor && sor.pemkwh != null ? num(sor.pemkwh) : 0; // T
+      if (!sor) {
+        /* fallback pembanding: data DPM bulan lalu (Login New AP2T) */
+        const dl = dpmLaluMap.get(idpel);
+        if (dl) {
+          dayaLalu = dl.daya;
+          kwhLalu = dl.kwh;
+          pakaiDpmLalu += 1;
+        }
+      }
       const jnLalu = dayaLalu && dayaLalu > 0 ? (kwhLalu / dayaLalu) * 1000 : null; // U
       const jnReal = daya > 0 ? (kwh / daya) * 1000 : null; // W
 
@@ -314,6 +361,7 @@ export async function GET(req: NextRequest) {
         dpmIni: dpmBaris,
         dpmUnik: dpmMap.size,
         sorekLalu: sorekMap.size,
+        dpmLalu: pakaiDpmLalu, // pembanding dari data DPM bulan lalu (AP2T)
         duplikat: Math.max(0, dpmBaris - dpmMap.size), // data ganda -> hanya satu dipakai
       },
       catatan: [
@@ -321,7 +369,7 @@ export async function GET(req: NextRequest) {
         "CEK STAN LALU INI = BENAR bila STAN INI ≥ STAN LALU, selain itu TERBALIK.",
         "Semua stan diambil: LWBP (evaluasi utama), WBP dan KVARH (kolom informasi; pelanggan 1 FASA nilainya 0).",
         "FASA ditentukan dari meter kVArh: ada stan KVARH = 3 FASA, selain itu 1 FASA.",
-        "DAYA LALU & KWH LALU dari SOREK periode LALU (VLOOKUP IDPEL); bila tidak ditemukan, KWH LALU = 0.",
+        "DAYA LALU & KWH LALU dari SOREK periode LALU (VLOOKUP IDPEL); bila tidak ada, dari data DPM bulan LALU (hasil Login New AP2T); bila tetap tidak ada, KWH LALU = 0.",
         "CEK PECAHAN: DLPD 'J REKENING PECAHAN' → STAN PASANG = STAN CABUT = PD, selisih = GAMET.",
         "STAN PASANG GAMET TIDAK 0: SALAH bila STAN PASANG > 0.",
         "PECAHAN VS INI: SALAH bila STAN CABUT < STAN LALU atau STAN INI < STAN PASANG (baris tanpa stan cabut tidak diuji).",
