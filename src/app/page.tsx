@@ -542,6 +542,138 @@ function cek3fCocok(r: Cek3fRow, f: Cek3fStatusKey): boolean {
   }
 }
 
+/* ---------- ceklis unitup — rekap per unitup + centang (semua evaluasi) ---------- */
+
+type UnitupStat = { unitup: string; baris: number; temuan: number };
+
+/* Kartu CEKLIS UNITUP — dipakai di setiap evaluasi (Ceklis Evaluasi &
+   Evaluasi Billing 3 Fasa): jumlah baris per UNITUP + jumlah temuan +
+   centang "sudah dicek" yang tersimpan di perangkat per periode & kode proses. */
+function CeklisUnitupCard({
+  judul,
+  stats,
+  prefix,
+  centang,
+  onToggle,
+  onReset,
+  onCari,
+}: {
+  judul: string;
+  stats: UnitupStat[];
+  prefix: string;
+  centang: Record<string, boolean>;
+  onToggle: (k: string) => void;
+  onReset: () => void;
+  onCari: (unitup: string) => void;
+}) {
+  const f = (n: number) => n.toLocaleString("id-ID");
+  const selesai = stats.reduce((a, s) => a + (centang[prefix + "|" + s.unitup] ? 1 : 0), 0);
+  const totBaris = stats.reduce((a, s) => a + s.baris, 0);
+  const totTemuan = stats.reduce((a, s) => a + s.temuan, 0);
+  return (
+    <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 ring-1 ring-slate-900/5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-red-100 text-red-600 ring-1 ring-red-200">
+            <ListChecks className="h-3.5 w-3.5" />
+          </span>
+          <span className="text-[11px] font-extrabold text-slate-800">Ceklis UNITUP</span>
+          <span className="rounded-full bg-slate-900 px-2 py-0.5 text-[9px] font-extrabold leading-none text-white">
+            {selesai}/{stats.length} selesai
+          </span>
+          {stats.length > 0 && selesai === stats.length && (
+            <span className="inline-flex items-center gap-1 text-[9px] font-extrabold text-emerald-600">
+              <CheckCircle2 className="h-3 w-3" /> SEMUA SUDAH DICEK
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-[9px] font-bold text-slate-400">
+            {judul} · {f(totTemuan)} temuan dari {f(totBaris)} baris
+          </span>
+          <button
+            type="button"
+            onClick={onReset}
+            title="Hapus semua centang unitup untuk evaluasi ini"
+            className="flex items-center gap-1 rounded-lg bg-slate-200/70 px-2 py-1 text-[9px] font-extrabold text-slate-600 transition hover:bg-slate-300/70"
+          >
+            <RefreshCw className="h-3 w-3" />
+            Reset centang
+          </button>
+        </div>
+      </div>
+      <div className="mt-2 grid max-h-44 gap-1.5 overflow-y-auto pr-0.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        {stats.map((s) => {
+          const k = prefix + "|" + s.unitup;
+          const done = !!centang[k];
+          const pct = s.baris > 0 ? Math.round((s.temuan / s.baris) * 100) : 0;
+          return (
+            <div
+              key={s.unitup}
+              onClick={() => onToggle(k)}
+              title="Klik untuk menandai unitup ini sudah dicek"
+              className={
+                "flex cursor-pointer items-center gap-2 rounded-lg border px-2 py-1.5 transition " +
+                (done ? "border-emerald-300 bg-emerald-50" : "border-slate-200 bg-white hover:border-slate-400")
+              }
+            >
+              <span
+                className={
+                  "flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-2 transition " +
+                  (done ? "border-emerald-600 bg-emerald-600 text-white" : "border-slate-300 bg-white")
+                }
+              >
+                {done && <CheckCircle2 className="h-3.5 w-3.5" />}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-baseline justify-between gap-1.5">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCari(s.unitup);
+                    }}
+                    title="Tampilkan hanya baris unitup ini di tabel"
+                    className="truncate text-left text-[11px] font-extrabold text-slate-700 hover:text-red-600 hover:underline"
+                  >
+                    {s.unitup}
+                  </button>
+                  <span className="shrink-0 text-[9px] font-bold text-slate-400">
+                    {f(s.baris)} baris
+                  </span>
+                </div>
+                <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-200">
+                  <div
+                    className={
+                      "h-full rounded-full " +
+                      (pct >= 50 ? "bg-red-500" : pct > 0 ? "bg-amber-500" : "bg-emerald-500")
+                    }
+                    style={{ width: (s.temuan > 0 ? Math.max(pct, 4) : 0) + "%" }}
+                  />
+                </div>
+                <div className="mt-0.5 flex items-center justify-between gap-1.5">
+                  <span
+                    className={"text-[9px] font-bold " + (s.temuan > 0 ? "text-red-600" : "text-emerald-600")}
+                  >
+                    temuan {f(s.temuan)} · {pct}%
+                  </span>
+                  {done && <span className="text-[9px] font-extrabold text-emerald-600">DICEK</span>}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <p className="mt-2 text-[9px] font-semibold leading-relaxed text-slate-400">
+        Klik baris untuk menandai unitup <b>sudah dicek</b>; klik nama unitup untuk menampilkan
+        barisnya di tabel. Temuan = stan terbalik / GAMET / stan pasang tidak 0 / MSG (Ceklis
+        Evaluasi) atau stan terbalik LWBP·WBP·KVARH / LWBP di bawah WBP / BUAT BA / FX salah (3 fasa).
+        Centang tersimpan di perangkat ini per periode & kode proses.
+      </p>
+    </div>
+  );
+}
+
 /* ---------- status ringkasan yang bisa DIKLIK → detail ---------- */
 
 type CekStatusKey =
@@ -948,6 +1080,46 @@ export default function HomePage() {
   const [c3fMax, setC3fMax] = useState(400);
   const sentinel3fRef = useRef<HTMLDivElement | null>(null);
   const tabel3fRef = useRef<HTMLDivElement | null>(null);
+
+  /* ---- ceklis unitup (di setiap evaluasi): centang per unitup, tersimpan lokal ---- */
+  const [unitupCentang, setUnitupCentang] = useState<Record<string, boolean>>({});
+  const [c3fUnitupF, setC3fUnitupF] = useState("");
+  useEffect(() => {
+    try {
+      const v = localStorage.getItem("unitup-ceklis-v1");
+      if (v) setUnitupCentang(JSON.parse(v) as Record<string, boolean>);
+    } catch {
+      /* data rusak — mulai kosong */
+    }
+  }, []);
+  const toggleUnitup = useCallback((k: string) => {
+    setUnitupCentang((p) => {
+      const n: Record<string, boolean> = { ...p };
+      if (n[k]) delete n[k];
+      else n[k] = true;
+      try {
+        localStorage.setItem("unitup-ceklis-v1", JSON.stringify(n));
+      } catch {
+        /* penyimpanan penuh — abaikan */
+      }
+      return n;
+    });
+  }, []);
+  const resetUnitup = useCallback((prefix: string) => {
+    setUnitupCentang((p) => {
+      let ada = false;
+      for (const k of Object.keys(p)) if (k.startsWith(prefix + "|")) ada = true;
+      if (!ada) return p;
+      const n: Record<string, boolean> = {};
+      for (const k of Object.keys(p)) if (!k.startsWith(prefix + "|")) n[k] = p[k];
+      try {
+        localStorage.setItem("unitup-ceklis-v1", JSON.stringify(n));
+      } catch {
+        /* abaikan */
+      }
+      return n;
+    });
+  }, []);
 
   /* ---- riwayat ringkas + hapus data ---- */
   const [riwayatBuka, setRiwayatBuka] = useState(false);
@@ -2094,6 +2266,7 @@ export default function HomePage() {
         );
         setC3fSumber(json.sumber ?? null);
         setC3fFilters([]);
+        setC3fUnitupF("");
         setC3fCari("");
         setC3fSort(null);
         setC3fDone(true);
@@ -2133,6 +2306,7 @@ export default function HomePage() {
     const q = c3fCari.trim().toLowerCase();
     const hasil = c3fRows.filter((r) => {
       if (c3fFilters.length > 0 && !c3fFilters.some((f) => cek3fCocok(r, f))) return false;
+      if (c3fUnitupF && r.unitup !== c3fUnitupF) return false;
       if (!q) return true;
       return (
         r.idpel.toLowerCase().includes(q) ||
@@ -2145,12 +2319,12 @@ export default function HomePage() {
       hasil.sort((a, b) => nilaiBanding(a, b, k, dir));
     }
     return hasil;
-  }, [c3fRows, c3fFilters, c3fCari, c3fSort]);
+  }, [c3fRows, c3fFilters, c3fCari, c3fUnitupF, c3fSort]);
 
   /* reset jumlah tampil saat data / filter / urutan berubah */
   useEffect(() => {
     setC3fMax(400);
-  }, [c3fRows, c3fFilters, c3fCari, c3fSort]);
+  }, [c3fRows, c3fFilters, c3fCari, c3fUnitupF, c3fSort]);
 
   /* muat semua baris secara otomatis saat digulir */
   useEffect(() => {
@@ -2302,6 +2476,71 @@ export default function HomePage() {
     Object.keys(cekColF).length +
     (cekCari.trim() !== "" ? 1 : 0) +
     (cekSort ? 1 : 0);
+
+  /* ---------- ceklis unitup: rekap per unitup dari hasil evaluasi ---------- */
+  const cekUnitupStats = useMemo(() => {
+    const m = new Map<string, UnitupStat>();
+    for (const r of cekRows) {
+      const u = r.unitup || "(TANPA UNITUP)";
+      const s = m.get(u) ?? { unitup: u, baris: 0, temuan: 0 };
+      s.baris += 1;
+      if (
+        r.cekStan === "TERBALIK" ||
+        r.cekPecahan === "GAMET" ||
+        r.stanGamet === "SALAH" ||
+        r.pecahanVsIni === "SALAH" ||
+        (r.msg !== "" && r.msg !== "0")
+      ) {
+        s.temuan += 1;
+      }
+      m.set(u, s);
+    }
+    return Array.from(m.values()).sort((a, b) => a.unitup.localeCompare(b.unitup, "id"));
+  }, [cekRows]);
+
+  const c3fUnitupStats = useMemo(() => {
+    const m = new Map<string, UnitupStat>();
+    for (const r of c3fRows) {
+      const u = r.unitup || "(TANPA UNITUP)";
+      const s = m.get(u) ?? { unitup: u, baris: 0, temuan: 0 };
+      s.baris += 1;
+      if (
+        r.cekStanLwbp === "TERBALIK" ||
+        r.cekStanWbp === "TERBALIK" ||
+        r.cekStanKvarh === "TERBALIK" ||
+        r.lwbpVsWbp === "TERBALIK" ||
+        r.ba === "BUAT BA" ||
+        (r.cekFx === "SALAH" && !r.abaikanFx)
+      ) {
+        s.temuan += 1;
+      }
+      m.set(u, s);
+    }
+    return Array.from(m.values()).sort((a, b) => a.unitup.localeCompare(b.unitup, "id"));
+  }, [c3fRows]);
+
+  /* klik nama unitup pada ceklis unitup → filter tabel lewat kolom UNITUP */
+  function lihatUnitup(u: string) {
+    setCekCari("");
+    setCekColF((p) => {
+      const q: Partial<Record<keyof CeklisRow, ColF>> = { ...p };
+      if (u === "(TANPA UNITUP)") delete q.unitup;
+      else q.unitup = { ...kosongColF(), vals: [u] };
+      return q;
+    });
+    requestAnimationFrame(() => {
+      tabelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  }
+
+  /* klik nama unitup pada evaluasi 3 fasa → filter tabel */
+  function lihatUnitup3f(u: string) {
+    setC3fUnitupF(u === "(TANPA UNITUP)" ? "" : u);
+    setC3fCari("");
+    requestAnimationFrame(() => {
+      tabel3fRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  }
 
   /* deskripsi chip filter kolom aktif */
   function chipTeks(f: ColF): string {
@@ -2583,6 +2822,17 @@ export default function HomePage() {
                 </span>
               )}
             </div>
+
+            {/* ceklis unitup — rekap baris + temuan + centang per unitup */}
+            <CeklisUnitupCard
+              judul="Ceklis Evaluasi"
+              stats={cekUnitupStats}
+              prefix={`ceklis|${cekIni}|${cekKode}`}
+              centang={unitupCentang}
+              onToggle={toggleUnitup}
+              onReset={() => resetUnitup(`ceklis|${cekIni}|${cekKode}`)}
+              onCari={lihatUnitup}
+            />
 
             {/* cari + ekspor */}
             <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -3165,6 +3415,17 @@ export default function HomePage() {
               )}
             </div>
 
+            {/* ceklis unitup — rekap baris + temuan + centang per unitup */}
+            <CeklisUnitupCard
+              judul="Evaluasi Billing 3 Fasa"
+              stats={c3fUnitupStats}
+              prefix={`ceklis3f|${c3fIni}|${c3fKode}`}
+              centang={unitupCentang}
+              onToggle={toggleUnitup}
+              onReset={() => resetUnitup(`ceklis3f|${c3fIni}|${c3fKode}`)}
+              onCari={lihatUnitup3f}
+            />
+
             {/* cari + ekspor */}
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <div className="relative">
@@ -3193,7 +3454,7 @@ export default function HomePage() {
             </div>
 
             {/* chip filter / urutan aktif */}
-            {(c3fFilters.length > 0 || c3fCari.trim() !== "" || c3fSort) && (
+            {(c3fFilters.length > 0 || c3fCari.trim() !== "" || c3fUnitupF !== "" || c3fSort) && (
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 {c3fFilters.map((s) => (
                   <span
@@ -3211,6 +3472,19 @@ export default function HomePage() {
                     </button>
                   </span>
                 ))}
+                {c3fUnitupF !== "" && (
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-700 px-2.5 py-1 text-[10px] font-bold text-white">
+                    UNITUP: {c3fUnitupF}
+                    <button
+                      type="button"
+                      onClick={() => setC3fUnitupF("")}
+                      className="rounded-full bg-white/20 px-1 text-[11px] leading-none hover:bg-white/40"
+                      aria-label="Hapus filter unitup"
+                    >
+                      ×
+                    </button>
+                  </span>
+                )}
                 {c3fCari.trim() !== "" && (
                   <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-700 px-2.5 py-1 text-[10px] font-bold text-white">
                     CARI: {c3fCari.trim()}
@@ -3241,6 +3515,7 @@ export default function HomePage() {
                   type="button"
                   onClick={() => {
                     setC3fFilters([]);
+                    setC3fUnitupF("");
                     setC3fCari("");
                     setC3fSort(null);
                   }}
