@@ -44,7 +44,9 @@ import * as XLSX from "xlsx";
      dikirim ke /api/upload-center (protokol chunk+gzip) sebagai
      DPM periode INI, BLTH otomatis dari thblrek (sesuai bulannya),
      bulan sama mengganti data lama; (b) unduh Excel 57 kolom
-     "pecahan kota" (semua STAN LWBP/WBP/KVARH) siap diunggah.
+     "pecahan kota" (semua STAN LWBP/WBP/KVARH) siap diunggah;
+     (c) unduh Murni New AP2T (86 kolom); (d) unduh OLAP Lama
+     (DIL) 89 kolom — persis file acuan "DIL TNI POLRI ….xls".
      Host AP2T internal PLN — server Vercel tak bisa menjangkaunya,
      jembatan browser-lah jalurnya
    - MENU AMBIL DATA AP2T: userscript AP2T Bulk Download
@@ -305,6 +307,99 @@ function ap2tMapRowOLAP(r: Record<string, unknown>, no: number): (string | numbe
     if (c === "pemkvarh") return pemkvarh;
     if (c === "pemkwh_real") return pemkwhReal;
     return isi(c);
+  });
+}
+
+/* ---- format "OLAP LAMA" (DIL) — 89 kolom UPPERCASE ----
+   Acuan: file user "DIL TNI POLRI DESEMBER 2026.xls" (unduhan OLAP
+   lama). Header & urutan kolom PERSIS acuan; tipe sel mengikuti acuan:
+   identitas (THBLREK/IDPEL/UNITUP/POSTINGBILLING/MSG/PEMDA/KOGOL/
+   TGLCABUTPASANG/kode) = TEKS, biaya/stan/pemakaian/fakm = ANGKA
+   murni (format General, tanpa pemisah ribuan). Pemetaan: hampir semua
+   kolom = field AP2T (huruf kecil); khusus: RPPLN = RPPTL + RPMAT
+   (dihitung — terverifikasi di semua baris file acuan); DLPD &
+   DLPD_LM = kolom dlpd AP2T; DLPD_FKM / DLPD_KVARH / DLPD_3BLN /
+   DLPD_JNSMUTASI / DLPD_TGLBACA = teks aturan DLPD (3BLN diisi
+   "<= 50%" karena rata-rata 3 bulan tidak bisa dihitung dari satu
+   bulan data; JNSMUTASI "REKENING PECAHAN" bila dlpd = J); FAKMKVARH apa
+   adanya (kosong bila tak ada meter kVArh — seperti file acuan).
+   Turunan pemkwh/jamnyala/pemkvarh dihitung bila API tidak
+   mengirim (logika sama dengan Murni 86 kolom — lewat pemetaan). */
+const OLAP_LAMA_COLS = [
+  "THBLREK","IDPEL","NAMA","ALAMAT","NOBANG","KETNOBANG","RT","NODLMRT",
+  "KETNODLMRT","RW","KODEPOS","KDGARDU","NAMAGARDU","KDDK","UNITAP","UNITUP",
+  "TARIF","KDPT","KDPT_2","DAYA","KDPROSESKLP","POSTINGBILLING","MSG","RPPTL",
+  "RPTB","RPPPN","RPBPJU","RPBPTRAFO","RPSEWATRAFO","RPSEWAKAP","RPANGSA",
+  "RPANGSB","RPANGSC","RPMAT","RPPLN","RPTAG","RPBK1","RPBK2","RPBK3","RPLWBP",
+  "RPWBP","RPBLOK3","RPKVARH","KWHLWBP","KWHWBP","BLOK3","SLALWBP",
+  "SAHLWBP_CABUT","SLALWBP_PASANG","SAHLWBP","SLAWBP","SAHWBP_CABUT",
+  "SLAWBP_PASANG","SAHWBP","SLAKVARH","SAHKVARH_CABUT","SLAKVARH_PASANG",
+  "SAHKVARH","SAHLWBP_EXP","SAHWBP_EXP","SAHKVARH_EXP","SAHLWBP_CABUT_EXP",
+  "SLALWBP_PASANG_EXP","SAHWBP_CABUT_EXP","SLAWBP_PASANG_EXP",
+  "SAHKVARH_CABUT_EXP","SLAKVARH_PASANG_EXP","PEMKWH","JAMNYALA","PEMKVARH",
+  "KELBKVARH","DAYAMAKS","DAYAMAX_WBP","PEMDA","KOGOL","SUBKOGOL","FAKM",
+  "FAKMKVARH","TGLCABUTPASANG","DLPD","DLPD_LM","DLPD_FKM","DLPD_KVARH",
+  "DLPD_3BLN","DLPD_JNSMUTASI","DLPD_TGLBACA","ALASAN_KOREKSI","JAMNYALA600",
+  "JAMNYALA400",
+];
+
+/* kolom yang disimpan sebagai TEKS di file acuan (sisanya angka) */
+const OLAP_LAMA_TEKS = new Set([
+  "THBLREK","IDPEL","NAMA","ALAMAT","NOBANG","KETNOBANG","RT","NODLMRT",
+  "KETNODLMRT","RW","KODEPOS","KDGARDU","NAMAGARDU","KDDK","UNITAP","UNITUP",
+  "TARIF","KDPT","KDPT_2","KDPROSESKLP","POSTINGBILLING","MSG","SUBKOGOL",
+  "PEMDA","KOGOL","TGLCABUTPASANG","DLPD","DLPD_LM","DLPD_FKM","DLPD_KVARH",
+  "DLPD_3BLN","DLPD_JNSMUTASI","DLPD_TGLBACA","ALASAN_KOREKSI","JAMNYALA600",
+  "JAMNYALA400",
+]);
+
+/* lebar kolom (wch) persis file acuan */
+const OLAP_LAMA_WCH: Record<string, number> = {
+  THBLREK: 10.4, IDPEL: 13, NAMA: 32, ALAMAT: 42.4, NOBANG: 9.7,
+  KETNOBANG: 13.4, RT: 4.4, NODLMRT: 11, KETNODLMRT: 14.7, RW: 4.5,
+  KODEPOS: 10.4, KDGARDU: 20.5, NAMAGARDU: 14.2, KDDK: 15.5, UNITAP: 8.5,
+  UNITUP: 11, TARIF: 7.2, KDPT: 6.5, KDPT_2: 8.4, DAYA: 7.3,
+  KDPROSESKLP: 15, POSTINGBILLING: 17.3, MSG: 5.7, RPPTL: 10.2, RPTB: 6.3,
+  RPPPN: 7.4, RPBPJU: 8.3, RPBPTRAFO: 12.4, RPSEWATRAFO: 15.5,
+  RPSEWAKAP: 13.2, RPANGSA: 10.4, RPANGSB: 11, RPANGSC: 11, RPMAT: 8.2,
+  RPPLN: 10.2, RPTAG: 11, RPBK1: 7.5, RPBK2: 11, RPBK3: 11, RPLWBP: 9.2,
+  RPWBP: 11, RPBLOK3: 10, RPKVARH: 10.7, KWHLWBP: 11.4, KWHWBP: 10.3,
+  BLOK3: 7.7, SLALWBP: 10.4, SAHLWBP_CABUT: 18.2, SLALWBP_PASANG: 19.2,
+  SAHLWBP: 10.7, SLAWBP: 9.3, SAHWBP_CABUT: 17, SLAWBP_PASANG: 17.9,
+  SAHWBP: 9.5, SLAKVARH: 12, SAHKVARH_CABUT: 19.5, SLAKVARH_PASANG: 20.5,
+  SAHKVARH: 12.2, SAHLWBP_EXP: 15.3, SAHWBP_EXP: 14.2, SAHKVARH_EXP: 16.7,
+  SAHLWBP_CABUT_EXP: 22.7, SLALWBP_PASANG_EXP: 23.7, SAHWBP_CABUT_EXP: 21.5,
+  SLAWBP_PASANG_EXP: 22.4, SAHKVARH_CABUT_EXP: 24.2, SLAKVARH_PASANG_EXP: 25.2,
+  PEMKWH: 10, JAMNYALA: 12, PEMKVARH: 12.3, KELBKVARH: 13.3, DAYAMAKS: 12.5,
+  DAYAMAX_WBP: 16.5, PEMDA: 8.3, KOGOL: 11, SUBKOGOL: 12, FAKM: 7.2,
+  FAKMKVARH: 13.9, TGLCABUTPASANG: 19.4, DLPD: 19.2, DLPD_LM: 11,
+  DLPD_FKM: 36, DLPD_KVARH: 27.6, DLPD_3BLN: 23.3, DLPD_JNSMUTASI: 18,
+  DLPD_TGLBACA: 37.4, ALASAN_KOREKSI: 18.5, JAMNYALA600: 15, JAMNYALA400: 11,
+};
+
+/* baris API AP2T → 89 kolom OLAP Lama (DIL) — dipakai mode "olapLama";
+   pemetaan turunan memakai ap2tMapRowOLAP supaya logika pemkwh/
+   jamnyala/pemkvarh tidak dobel */
+function ap2tMapRowOLAPLama(r: Record<string, unknown>): (string | number | null)[] {
+  const m: Record<string, unknown> = {};
+  const arr = ap2tMapRowOLAP(r, 1);
+  OLAP_COLS.forEach((c, j) => {
+    m[c] = arr[j];
+  });
+  const teks = (v: unknown): string => (v === null || v === undefined ? "" : String(v));
+  return OLAP_LAMA_COLS.map((c) => {
+    if (c === "RPPLN") return (ap2tNum(m.rpptl) ?? 0) + (ap2tNum(m.rpmat) ?? 0);
+    if (c === "DLPD" || c === "DLPD_LM") return teks(m.dlpd);
+    if (c === "DLPD_FKM") return "FAKTOR KALI METER = FAKTOR KALI KVARH";
+    if (c === "DLPD_KVARH") return "KVARH PAKAI < KWH PAKAI";
+    if (c === "DLPD_3BLN") return " <= 50% RATA2 3 BULAN";
+    if (c === "DLPD_JNSMUTASI")
+      return teks(m.dlpd).includes("PECAHAN") ? "REKENING PECAHAN" : "TANPA PECAHAN";
+    if (c === "DLPD_TGLBACA") return "TANGGAL BACA <= TANGGAL 1 BULAN REKENING";
+    const v = m[c.toLowerCase()];
+    if (OLAP_LAMA_TEKS.has(c)) return teks(v);
+    if (v === null || v === undefined || v === "") return null;
+    return typeof v === "number" ? v : ap2tNum(v);
   });
 }
 
@@ -1392,8 +1487,9 @@ export default function HomePage() {
   const [ebLog, setEbLog] = useState<string[]>([]);
   const [ebDone, setEbDone] = useState<{ n: number; file: string | null; blth?: string; totRp?: number; totKwh?: number } | null>(null);
   /* tujuan hasil ambil data: langsung masuk database (default) / unduh Excel
-     57 kolom / unduh Excel OLAP Monitoring Billing Detail (86 kolom) */
-  const [ebMode, setEbMode] = useState<"db" | "file" | "olap">("db");
+     57 kolom / unduh Murni New AP2T (86 kolom) / unduh OLAP Lama DIL
+     (89 kolom) */
+  const [ebMode, setEbMode] = useState<"db" | "file" | "olap" | "olapLama">("db");
 
   /* daftar idpel hasil parsing textarea (unik, urut sesuai input) */
   const ebIdpelList = useMemo(() => {
@@ -1667,7 +1763,7 @@ export default function HomePage() {
         return;
       }
       if (ebMode === "db") {
-        toast.error("Mode MASUK DATABASE tidak tersedia untuk daftar idpel (datanya sebagian, akan menimpa data bulan itu). Pilih Unduh Murni / 57 kolom.");
+        toast.error("Mode MASUK DATABASE tidak tersedia untuk daftar idpel (datanya sebagian, akan menimpa data bulan itu). Pilih Unduh Murni / OLAP Lama / 57 kolom.");
         return;
       }
     }
@@ -2044,6 +2140,45 @@ export default function HomePage() {
         setEbPct(100);
         setEbTeks(`SELESAI · ${nf.format(all.length)} baris → ${nama}`);
         ebLogPush(`SELESAI: ${nf.format(all.length)} baris → ${nama}`);
+      } else if (ebMode === "olapLama") {
+        /* ---- MODE OLAP LAMA (DIL): Excel 89 kolom UPPERCASE — persis
+           file acuan "DIL TNI POLRI DESEMBER 2026.xls" (unduhan OLAP
+           lama): kolom, urutan, tipe sel & lebar kolom sama dengan acuan;
+           RPPLN = RPPTL + RPMAT (dihitung); DLPD & DLPD_LM = dlpd AP2T;
+           DLPD_FKM/KVARH/3BLN/JNSMUTASI/TGLBACA = teks aturan DLPD ---- */
+        setEbTeks(`Menyusun Excel OLAP Lama (DIL) — 89 kolom (${nf.format(all.length)} baris)…`);
+        ebLogPush(`Menyusun Excel OLAP Lama (DIL) — 89 kolom (${nf.format(all.length)} baris)…`);
+        const aoa: (string | number | null)[][] = [OLAP_LAMA_COLS];
+        all.forEach((r) => aoa.push(ap2tMapRowOLAPLama(r)));
+        const ws = XLSX.utils.aoa_to_sheet(aoa);
+        ws["!cols"] = OLAP_LAMA_COLS.map((c) => ({ wch: OLAP_LAMA_WCH[c] ?? 11 }));
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, "Sheet1");
+        const blthLm = blthPakai || (/^\d{6}$/.test(ebThblrek) ? ebThblrek : "");
+        const nmBln =
+          ["JANUARI","FEBRUARI","MARET","APRIL","MEI","JUNI","JULI","AGUSTUS","SEPTEMBER","OKTOBER","NOVEMBER","DESEMBER"][
+            Number(blthLm.slice(4, 6)) - 1
+          ] ?? "";
+        const ksKogol = ebKogols.filter((k) => k !== "SEMUA");
+        const nama =
+          ebSumber === "idpel"
+            ? `OLAP LAMA ${blthLm || "data"} ${ebIdpelList.length} idpel.xlsx`
+            : ksKogol.length === 1 && ksKogol[0] === "32" && blthLm && nmBln
+            ? `DIL TNI POLRI ${nmBln} ${blthLm.slice(0, 4)}.xlsx`
+            : `OLAP LAMA ${blthLm || "data"}${ksKogol.length ? ` KOGOL ${ksKogol.join("+")}` : ""}.xlsx`;
+        XLSX.writeFile(wb, nama);
+        const totTagih = all.reduce((s, r) => s + (ap2tNum(r.rptag) ?? 0), 0);
+        const totKwh = all.reduce(
+          (s, r) => s + (ap2tNum(r.kwhlwbp) ?? 0) + (ap2tNum(r.kwhwbp) ?? 0),
+          0
+        );
+        setEbDone({ n: all.length, file: nama, totRp: totTagih, totKwh: totKwh });
+        setEbPct(100);
+        setEbTeks(`SELESAI · ${nf.format(all.length)} baris → ${nama}`);
+        ebLogPush(
+          `TOTAL: ${nf.format(all.length)} baris · Σ rptag Rp ${nf.format(totTagih)} · Σ pemakaian ${nf.format(totKwh)} kWh (cek silang dengan New AP2T)`
+        );
+        ebLogPush(`SELESAI: ${nf.format(all.length)} baris → ${nama} (OLAP Lama — 89 kolom persis file DIL acuan)`);
       } else {
         /* ---- MODE MURNI: Excel "Monitoring Billing Detail" 86 kolom —
            PERSIS unduhan New AP2T (file acuan user "kolom new ap2t.xlsx"):
@@ -4721,16 +4856,19 @@ export default function HomePage() {
           )}
         </div>
 
-        {/* BARU: download Murni + dropdown ceklis semua filter + daftar idpel + filter kogol + TOTAL */}
+        {/* BARU: download Murni + OLAP Lama + dropdown ceklis semua filter + daftar idpel + filter kogol + TOTAL */}
         <div className="mt-3 flex flex-wrap items-start gap-2 rounded-xl bg-amber-50 p-3 ring-1 ring-amber-200">
           <Zap className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
           <p className="min-w-[240px] flex-1 text-[11px] leading-relaxed text-amber-900">
-            <b>BARU — Download Murni, dropdown ceklis semua filter &amp; total:</b> semua filter Monitoring
-            Billing Detil kini berupa <b>dropdown ceklis (multi-pilih, bisa dicari)</b> — unitup, kode
+            <b>BARU — Download Murni, OLAP Lama, dropdown ceklis semua filter &amp; total:</b> semua filter Monitoring
+            Billing Detil berupa <b>dropdown ceklis (multi-pilih, bisa dicari)</b> — unitup, kode
             proses, tarif, daya, posting, kogol. Mode <b>Unduh Murni — New AP2T (86 kolom)</b>
             menghasilkan file <b>persis unduhan New AP2T</b> (kolom No · thblrek · idpel · … · kogol
             (kolom BY) · msg), daya <b>s/d 30.000.000 VA</b> (SEMUA), nilai murni + format angka #,##0,
             ditambah sheet <b>TOTAL</b> (jumlah baris · Σ rptag · Σ kWh — untuk cek silang).
+            Mode <b>Unduh OLAP Lama — DIL (89 kolom)</b> menghasilkan file <b>persis unduhan OLAP
+            lama</b> (file acuan "DIL TNI POLRI ….xls" — RPPLN, blok DLPD 7 kolom,
+            JAMNYALA600/400).
             Tersedia pula mode <b>Daftar idpel</b> dan <b>filter kogol multi-pilih</b>.
           </p>
         </div>
@@ -4979,7 +5117,7 @@ export default function HomePage() {
           )}
         </div>
 
-        {/* langkah 3: tujuan hasil (database otomatis / excel 57 kolom / Murni New AP2T) */}
+        {/* langkah 3: tujuan hasil (database otomatis / excel 57 kolom / Murni New AP2T / OLAP Lama DIL) */}
         <div className="mt-3 rounded-xl bg-gradient-to-r from-emerald-50 to-teal-50 p-3.5 ring-1 ring-emerald-200">
           <p className="text-xs font-bold text-slate-800">3 · Tujuan hasil — mau ke mana data yang diambil?</p>
           <div className="mt-2.5 flex flex-wrap gap-2">
@@ -5026,6 +5164,20 @@ export default function HomePage() {
               <Layers className="h-4 w-4" />
               Unduh Murni — New AP2T (86 kolom)
             </button>
+            <button
+              type="button"
+              onClick={() => setEbMode("olapLama")}
+              disabled={ebRun}
+              className={
+                "flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-[11px] font-extrabold transition disabled:cursor-not-allowed " +
+                (ebMode === "olapLama"
+                  ? "bg-gradient-to-r from-rose-500 to-pink-600 text-white shadow-lg shadow-rose-600/30"
+                  : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50")
+              }
+            >
+              <FileDown className="h-4 w-4" />
+              Unduh OLAP Lama — DIL (89 kolom)
+            </button>
           </div>
           <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
             {ebMode === "db" ? (
@@ -5035,6 +5187,23 @@ export default function HomePage() {
                 unggah manual. Data <b>bulan ini</b> dipakai Ceklis Evaluasi sebagai <b>DPM periode
                 INI</b>; data <b>bulan lalu</b> otomatis jadi <b>pembanding</b> (menggantikan SOREK).
                 Mengambil ulang bulan yang sama <b>mengganti</b> data lama (tidak dobel).
+              </>
+            ) : ebMode === "olapLama" ? (
+              <>
+                Data disusun jadi file Excel <b>OLAP Lama (DIL) — 89 kolom UPPERCASE</b>,
+                persis file acuan <b>"DIL TNI POLRI ….xls"</b> (unduhan OLAP lama): kolom &amp;
+                urutan sama persis — THBLREK · IDPEL · identitas · semua biaya RP… ·{" "}
+                <b>RPPLN</b> (= RPPTL + RPMAT, dihitung) · stan LWBP/WBP/KVARH lengkap ·
+                pemkwh/jamnyala · <b>blok DLPD 7 kolom</b> · JAMNYALA600/400. Isi disesuaikan
+                dari data New AP2T: DLPD &amp; DLPD_LM = kolom dlpd; DLPD_FKM/KVARH/3BLN/
+                JNSMUTASI/TGLBACA = teks aturan DLPD; FAKMKVARH apa adanya (kosong bila
+                tak ada meter kVArh — seperti file acuan);
+                pemkwh/jamnyala/pemkvarh dihitung bila API tidak mengirim. Nama file
+                mengikuti pola <b>"DIL TNI POLRI &lt;BULAN&gt; &lt;TAHUN&gt;.xlsx"</b> saat
+                filter kogol 32 (TNI/POLRI).{" "}
+                {ebSumber === "idpel"
+                  ? "Cocok untuk daftar idpel segmen DIL tertentu."
+                  : "Gabungkan dengan filter kogol (32 = TNI/POLRI via kolom PEMDA) untuk membuat DIL segmen."}
               </>
             ) : ebMode === "olap" ? (
               <>
@@ -5079,6 +5248,8 @@ export default function HomePage() {
               "flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-extrabold text-white transition hover:from-emerald-700 hover:to-green-700 disabled:cursor-not-allowed disabled:from-slate-300 disabled:to-slate-300 disabled:shadow-none shadow-lg disabled:shadow-none " +
               (ebMode === "olap"
                 ? "bg-gradient-to-r from-amber-500 to-orange-600 shadow-amber-600/30 hover:from-amber-600 hover:to-orange-700"
+                : ebMode === "olapLama"
+                ? "bg-gradient-to-r from-rose-500 to-pink-600 shadow-rose-600/30 hover:from-rose-600 hover:to-pink-700"
                 : "bg-gradient-to-r from-emerald-600 to-green-600 shadow-emerald-600/30")
             }
           >
@@ -5089,6 +5260,10 @@ export default function HomePage() {
               ? ebSumber === "idpel"
                 ? `Cari & Unduh → Murni (${nf.format(ebIdpelList.length)} idpel)`
                 : "Mulai Ambil → Unduh Murni (86 kolom)"
+              : ebMode === "olapLama"
+              ? ebSumber === "idpel"
+                ? `Cari & Unduh → OLAP Lama (${nf.format(ebIdpelList.length)} idpel)`
+                : "Mulai Ambil → Unduh OLAP Lama (89 kolom)"
               : "Mulai Ambil → Unduh Excel"}
           </button>
           {ebRun && (
@@ -5127,7 +5302,11 @@ export default function HomePage() {
                 <b>{nf.format(ebDone.n)} baris</b> berhasil diambil → file{" "}
                 <code className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold">{ebDone.file}</code>{" "}
                 terunduh{" "}
-                {ebMode === "olap" ? (
+                {ebMode === "olapLama" ? (
+                  <>
+                    (format <b>OLAP Lama — 89 kolom persis file DIL acuan</b>){ebDone.totRp !== undefined && ebDone.totKwh !== undefined ? (<>: Σ rptag <b>Rp {nf.format(ebDone.totRp)}</b> · Σ pemakaian <b>{nf.format(ebDone.totKwh)} kWh</b></>) : null}.
+                  </>
+                ) : ebMode === "olap" ? (
                   <>
                     (format <b>Murni New AP2T — 86 kolom persis file AP2T</b> + sheet <b>TOTAL</b>){ebDone.totRp !== undefined && ebDone.totKwh !== undefined ? (<>: Σ rptag <b>Rp {nf.format(ebDone.totRp)}</b> · Σ pemakaian <b>{nf.format(ebDone.totKwh)} kWh</b></>) : null}. Bisa
                     diunggah kembali lewat menu <b>Unggah Data</b> atau dipakai langsung.
@@ -5181,6 +5360,7 @@ export default function HomePage() {
               <li>Mode <b>MASUK DATABASE OTOMATIS</b>: data masuk sebagai DPM periode INI, BLTH otomatis dari thblrek — alur jadi <b>Login New AP2T → Ceklis Evaluasi</b> (tanpa unduh/unggah manual).</li>
               <li>Mode <b>Unduh Excel saja</b>: alur lama <b>Login New AP2T</b> → <b>Unggah Data</b> → <b>Ceklis Evaluasi</b>.</li>
               <li>Mode <b>Unduh Murni — New AP2T (86 kolom)</b>: format persis unduhan New AP2T / OLAP (kolom No · thblrek · idpel · … · kogol (kolom BY) · msg) — nilai murni, format angka #,##0, daya s/d 30.000.000 VA (SEMUA), plus sheet <b>TOTAL</b> (Σ per kolom biaya/kWh). Gabungkan dengan <b>filter kogol multi-pilih</b> (kolom BY data AP2T: 0–4; 30/31/32 = segmen lembaga via kolom PEMDA, 32 = TNI/POLRI) untuk DIL segmen tertentu. Kolom pemkwh/jamnyala/pemkvarh/pemkwh_real dihitung otomatis dari data bila API tidak mengirimkannya.</li>
+              <li>Mode <b>Unduh OLAP Lama — DIL (89 kolom)</b>: format persis unduhan OLAP lama (file acuan "DIL TNI POLRI ….xls") — 89 kolom UPPERCASE, identitas disimpan sebagai teks &amp; biaya/stan sebagai angka murni (format General) seperti acuan. <b>RPPLN = RPPTL + RPMAT</b> dihitung; <b>DLPD &amp; DLPD_LM</b> dari kolom dlpd AP2T; <b>DLPD_FKM / DLPD_KVARH / DLPD_3BLN / DLPD_JNSMUTASI / DLPD_TGLBACA</b> = teks aturan DLPD (3BLN diisi "&lt;= 50%" karena rata-rata 3 bulan tidak tersedia dari satu bulan data; JNSMUTASI otomatis "REKENING PECAHAN" bila dlpd = J); FAKMKVARH apa adanya (kosong bila tak ada meter kVArh — seperti file acuan). Nama file "DIL TNI POLRI &lt;BULAN&gt; &lt;TAHUN&gt;.xlsx" saat filter kogol 32 (TNI/POLRI).</li>
               <li>Mode <b>Daftar idpel</b>: tempel banyak idpel → data dicari SATU PER SATU (paralel) → hasil digabung jadi satu Excel Murni (86 kolom + sheet TOTAL). Bentuk kueri diuji otomatis dengan idpel pertama (idpel teks/angka × unitup dari 5 digit awal idpel / SEMUA) lalu dikunci; idpel yang kosong dicoba ulang unitup SEMUA. Idpel yang tidak ditemukan dilaporkan di log. Wajib isi bulan rekening (satu bulan saja). Tidak tersedia untuk MASUK DATABASE (datanya sebagian — akan menimpa data bulan itu).</li>
             </ul>
           </div>
