@@ -404,11 +404,10 @@ function ap2tMapRowOLAPLama(r: Record<string, unknown>): (string | number | null
 }
 
 /* opsi kogol — kode golongan PLN, kolom BY data AP2T "Monitoring Billing
-   Detail" (nilai yang benar-benar muncul di data AP2T UP3 Banyuwangi:
-   0, 1, 2, 3, 4 — kogol 3 didominasi tarif P3/PJU). 30/31/32 = segmen
-   lembaga (DIL) — kode segmen itu ada di kolom PEMDA (BX) sehingga nilai
-   kogol dicocokkan ke kolom KOGOL sekaligus PEMDA (32 = TNI/POLRI). */
-const AP2T_KOGOLS = ["SEMUA","0","1","2","3","4","5","30","31","32"];
+   Detail". Nilai yang benar-benar muncul di data AP2T hanya: 0, 1, 2, 3, 4
+   (dicek langsung dari data UP3 Banyuwangi — tidak ada 5/30/31/32; angka 32
+   itu kode segmen di kolom PEMDA, kolom yang berbeda). */
+const AP2T_KOGOLS = ["SEMUA","0","1","2","3","4"];
 function ebShiftMonth(v: string, d: number): string {
   const now = new Date();
   const s = String(v || "").replace(/\D/g, "") || ebNextMonth();
@@ -1476,7 +1475,7 @@ export default function HomePage() {
   const [ebIdpel, setEbIdpel] = useState("");
   const [ebPar, setEbPar] = useState(6);
   /* filter kogol (kode golongan) — diterapkan pada data setelah diambil,
-     dicocokkan ke kolom KOGOL sekaligus PEMDA (30/32 dst.) */
+     dicocokkan HANYA ke kolom KOGOL (kolom BY data AP2T, nilai 0/1/2/3/4) */
   const [ebKogols, setEbKogols] = useState<string[]>(["SEMUA"]);
   /* sumber data: filter biasa / daftar banyak idpel */
   const [ebSumber, setEbSumber] = useState<"filter" | "idpel">("filter");
@@ -1636,13 +1635,12 @@ export default function HomePage() {
     return angka && /^\d{1,15}$/.test(idpel) ? Number(idpel) : idpel;
   }, []);
 
-  /* filter kogol pada baris mentah API — multi-pilih: cocokkan KOGOL atau
-     PEMDA (unduhan OLAP menaruh kode segmen 30/32 di kolom PEMDA) */
+  /* filter kogol pada baris mentah API — multi-pilih: kogol = kolom BY
+     data AP2T, nilainya hanya 0/1/2/3/4 — dicocokkan HANYA ke kolom KOGOL
+     (jangan dicampur kolom PEMDA) */
   const ebKogolCocok = useCallback((r: Record<string, unknown>): boolean => {
     if (!ebKogols.length || ebKogols.includes("SEMUA")) return true;
-    const kg = String(r.kogol ?? "").trim();
-    const pd = String(r.pemda ?? "").trim();
-    return ebKogols.includes(kg) || ebKogols.includes(pd);
+    return ebKogols.includes(String(r.kogol ?? "").trim());
   }, [ebKogols]);
 
   const ebUnitsTerpilih = useCallback(
@@ -2024,17 +2022,17 @@ export default function HomePage() {
       if (ebStop.current) throw new Error("DIHENTIKAN");
       if (all.length === 0) throw new Error("0 baris ditemukan untuk filter ini — ubah filter lalu ulangi.");
 
-      /* ---- FILTER KOGOL (client-side, multi-pilih): cocokkan KOGOL atau PEMDA ---- */
+      /* ---- FILTER KOGOL (client-side, multi-pilih): kolom BY data AP2T ---- */
       if (!ebKogols.includes("SEMUA") && ebKogols.length) {
-        const adaKolom = all.some((r) => r.kogol !== undefined || r.pemda !== undefined);
+        const adaKolom = all.some((r) => r.kogol !== undefined);
         if (adaKolom) {
           const n0 = all.length;
           all = all.filter(ebKogolCocok);
-          ebLogPush(`Filter kogol ${ebKogols.join("/")}: ${nf.format(all.length)} dari ${nf.format(n0)} baris (kolom KOGOL/PEMDA)`);
+          ebLogPush(`Filter kogol ${ebKogols.join("/")}: ${nf.format(all.length)} dari ${nf.format(n0)} baris (kolom KOGOL)`);
           if (all.length === 0)
             throw new Error(`0 baris setelah filter kogol ${ebKogols.join("/")} — coba nilai lain atau SEMUA.`);
         } else {
-          ebLogPush(`Perhatian: kolom KOGOL/PEMDA tidak ada di respons API — filter kogol dilewati (${nf.format(all.length)} baris tetap dipakai).`);
+          ebLogPush(`Perhatian: kolom KOGOL tidak ada di respons API — filter kogol dilewati (${nf.format(all.length)} baris tetap dipakai).`);
         }
       }
 
@@ -2155,16 +2153,10 @@ export default function HomePage() {
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, "Sheet1");
         const blthLm = blthPakai || (/^\d{6}$/.test(ebThblrek) ? ebThblrek : "");
-        const nmBln =
-          ["JANUARI","FEBRUARI","MARET","APRIL","MEI","JUNI","JULI","AGUSTUS","SEPTEMBER","OKTOBER","NOVEMBER","DESEMBER"][
-            Number(blthLm.slice(4, 6)) - 1
-          ] ?? "";
         const ksKogol = ebKogols.filter((k) => k !== "SEMUA");
         const nama =
           ebSumber === "idpel"
             ? `OLAP LAMA ${blthLm || "data"} ${ebIdpelList.length} idpel.xlsx`
-            : ksKogol.length === 1 && ksKogol[0] === "32" && blthLm && nmBln
-            ? `DIL TNI POLRI ${nmBln} ${blthLm.slice(0, 4)}.xlsx`
             : `OLAP LAMA ${blthLm || "data"}${ksKogol.length ? ` KOGOL ${ksKogol.join("+")}` : ""}.xlsx`;
         XLSX.writeFile(wb, nama);
         const totTagih = all.reduce((s, r) => s + (ap2tNum(r.rptag) ?? 0), 0);
@@ -5075,21 +5067,14 @@ export default function HomePage() {
                 </>
               )}
               {/* kogol — dropdown ceklis (multi-pilih); kode golongan, kolom BY
-                  data AP2T Monitoring Billing Detail; 30/31/32 = segmen lembaga
-                  (DIL) di kolom PEMDA — dicocokkan ke KOGOL + PEMDA setelah
-                  data diambil */}
+                  data AP2T Monitoring Billing Detail — nilai hanya 0/1/2/3/4 */}
               <DDCeklis
                 label="Kogol — multi-pilih"
-                opsi={[
-                  ...AP2T_KOGOLS.filter((k) => k !== "SEMUA" && Number(k) < 30),
-                  { v: "30", t: "30 — segmen lembaga (PEMDA)" },
-                  { v: "31", t: "31 — segmen lembaga (PEMDA)" },
-                  { v: "32", t: "32 — TNI/POLRI (PEMDA)" },
-                ]}
+                opsi={AP2T_KOGOLS.filter((k) => k !== "SEMUA")}
                 nilai={ebKogols}
                 setNilai={setEbKogols}
                 warna="amber"
-                ket="kolom BY data AP2T (di data UP3 BWG muncul 0–4) · 30/31/32 = segmen lembaga DIL dicocokkan juga ke kolom PEMDA — diterapkan SETELAH data diambil"
+                ket="kode golongan — kolom BY data AP2T, nilainya hanya 0/1/2/3/4 — diterapkan SETELAH data diambil"
               />
               <div>
                 <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Paralel (1–8)</p>
@@ -5199,11 +5184,10 @@ export default function HomePage() {
                 JNSMUTASI/TGLBACA = teks aturan DLPD; FAKMKVARH apa adanya (kosong bila
                 tak ada meter kVArh — seperti file acuan);
                 pemkwh/jamnyala/pemkvarh dihitung bila API tidak mengirim. Nama file
-                mengikuti pola <b>"DIL TNI POLRI &lt;BULAN&gt; &lt;TAHUN&gt;.xlsx"</b> saat
-                filter kogol 32 (TNI/POLRI).{" "}
+                "OLAP LAMA &lt;BLTH&gt;.xlsx" (ditambah KOGOL bila difilter).{" "}
                 {ebSumber === "idpel"
-                  ? "Cocok untuk daftar idpel segmen DIL tertentu."
-                  : "Gabungkan dengan filter kogol (32 = TNI/POLRI via kolom PEMDA) untuk membuat DIL segmen."}
+                  ? "Cocok untuk daftar idpel segmen tertentu (mis. DIL TNI/POLRI)."
+                  : "Untuk segmen tertentu seperti DIL TNI/POLRI, gunakan mode Daftar idpel (kode segmen ada di kolom PEMDA, bukan kogol)."}
               </>
             ) : ebMode === "olap" ? (
               <>
@@ -5216,7 +5200,7 @@ export default function HomePage() {
                 <b>TOTAL</b> (jumlah baris + Σ rptag/rpptl/kWh per kolom) untuk cek silang.{" "}
                 {ebSumber === "idpel"
                   ? "Cocok untuk mengambil data daftar idpel tertentu (mis. DIL segmen tertentu)."
-                  : "Gabungkan dengan filter kogol (multi-pilih; 32 = segmen TNI/POLRI via kolom PEMDA) untuk membuat DIL segmen."}
+                  : "Gabungkan dengan filter kogol multi-pilih (kolom BY data AP2T — nilainya hanya 0/1/2/3/4) untuk fokus ke golongan tertentu."}
               </>
             ) : (
               <>
@@ -5359,8 +5343,8 @@ export default function HomePage() {
               <li>Token kedaluwarsa? Login ulang di tab AP2T, lalu klik "Mulai Ambil Data" lagi.</li>
               <li>Mode <b>MASUK DATABASE OTOMATIS</b>: data masuk sebagai DPM periode INI, BLTH otomatis dari thblrek — alur jadi <b>Login New AP2T → Ceklis Evaluasi</b> (tanpa unduh/unggah manual).</li>
               <li>Mode <b>Unduh Excel saja</b>: alur lama <b>Login New AP2T</b> → <b>Unggah Data</b> → <b>Ceklis Evaluasi</b>.</li>
-              <li>Mode <b>Unduh Murni — New AP2T (86 kolom)</b>: format persis unduhan New AP2T / OLAP (kolom No · thblrek · idpel · … · kogol (kolom BY) · msg) — nilai murni, format angka #,##0, daya s/d 30.000.000 VA (SEMUA), plus sheet <b>TOTAL</b> (Σ per kolom biaya/kWh). Gabungkan dengan <b>filter kogol multi-pilih</b> (kolom BY data AP2T: 0–4; 30/31/32 = segmen lembaga via kolom PEMDA, 32 = TNI/POLRI) untuk DIL segmen tertentu. Kolom pemkwh/jamnyala/pemkvarh/pemkwh_real dihitung otomatis dari data bila API tidak mengirimkannya.</li>
-              <li>Mode <b>Unduh OLAP Lama — DIL (89 kolom)</b>: format persis unduhan OLAP lama (file acuan "DIL TNI POLRI ….xls") — 89 kolom UPPERCASE, identitas disimpan sebagai teks &amp; biaya/stan sebagai angka murni (format General) seperti acuan. <b>RPPLN = RPPTL + RPMAT</b> dihitung; <b>DLPD &amp; DLPD_LM</b> dari kolom dlpd AP2T; <b>DLPD_FKM / DLPD_KVARH / DLPD_3BLN / DLPD_JNSMUTASI / DLPD_TGLBACA</b> = teks aturan DLPD (3BLN diisi "&lt;= 50%" karena rata-rata 3 bulan tidak tersedia dari satu bulan data; JNSMUTASI otomatis "REKENING PECAHAN" bila dlpd = J); FAKMKVARH apa adanya (kosong bila tak ada meter kVArh — seperti file acuan). Nama file "DIL TNI POLRI &lt;BULAN&gt; &lt;TAHUN&gt;.xlsx" saat filter kogol 32 (TNI/POLRI).</li>
+              <li>Mode <b>Unduh Murni — New AP2T (86 kolom)</b>: format persis unduhan New AP2T / OLAP (kolom No · thblrek · idpel · … · kogol (kolom BY) · msg) — nilai murni, format angka #,##0, daya s/d 30.000.000 VA (SEMUA), plus sheet <b>TOTAL</b> (Σ per kolom biaya/kWh). Gabungkan dengan <b>filter kogol multi-pilih</b> (kolom BY data AP2T — nilainya hanya 0/1/2/3/4) untuk fokus ke golongan tertentu. Kolom pemkwh/jamnyala/pemkvarh/pemkwh_real dihitung otomatis dari data bila API tidak mengirimkannya.</li>
+              <li>Mode <b>Unduh OLAP Lama — DIL (89 kolom)</b>: format persis unduhan OLAP lama (file acuan "DIL TNI POLRI ….xls") — 89 kolom UPPERCASE, identitas disimpan sebagai teks &amp; biaya/stan sebagai angka murni (format General) seperti acuan. <b>RPPLN = RPPTL + RPMAT</b> dihitung; <b>DLPD &amp; DLPD_LM</b> dari kolom dlpd AP2T; <b>DLPD_FKM / DLPD_KVARH / DLPD_3BLN / DLPD_JNSMUTASI / DLPD_TGLBACA</b> = teks aturan DLPD (3BLN diisi "&lt;= 50%" karena rata-rata 3 bulan tidak tersedia dari satu bulan data; JNSMUTASI otomatis "REKENING PECAHAN" bila dlpd = J); FAKMKVARH apa adanya (kosong bila tak ada meter kVArh — seperti file acuan). Nama file "OLAP LAMA &lt;BLTH&gt;.xlsx" (ditambah KOGOL bila difilter); untuk file DIL TNI/POLRI, ganti namanya sendiri atau gunakan mode Daftar idpel.</li>
               <li>Mode <b>Daftar idpel</b>: tempel banyak idpel → data dicari SATU PER SATU (paralel) → hasil digabung jadi satu Excel Murni (86 kolom + sheet TOTAL). Bentuk kueri diuji otomatis dengan idpel pertama (idpel teks/angka × unitup dari 5 digit awal idpel / SEMUA) lalu dikunci; idpel yang kosong dicoba ulang unitup SEMUA. Idpel yang tidak ditemukan dilaporkan di log. Wajib isi bulan rekening (satu bulan saja). Tidak tersedia untuk MASUK DATABASE (datanya sebagian — akan menimpa data bulan itu).</li>
             </ul>
           </div>
