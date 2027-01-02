@@ -237,6 +237,17 @@ function ebNextMonth(): string {
   const t = new Date(d.getFullYear(), d.getMonth() + 1, 1);
   return `${t.getFullYear()}${String(t.getMonth() + 1).padStart(2, "0")}`;
 }
+function ebBulanAwal(): string {
+  /* bulan rekening DEFAULT: data rekening bulan M tersedia sejak akhir
+     bulan M-1 (posting dimulai ± tgl 25) sampai akhir bulan M — jadi bulan
+     depan baru berisi data setelah tanggal 25. Sebelum tgl 25 default =
+     bulan INI, sesudahnya = bulan depan (persiapan DPM bulan berikutnya).
+     (Sebelumnya default selalu bulan depan → di awal bulan kueri sering
+     kosong: "0 baris" padahal filternya benar.) */
+  const d = new Date();
+  const t = d.getDate() >= 25 ? new Date(d.getFullYear(), d.getMonth() + 1, 1) : new Date(d.getFullYear(), d.getMonth(), 1);
+  return `${t.getFullYear()}${String(t.getMonth() + 1).padStart(2, "0")}`;
+}
 
 /* ---- format OLAP "Monitoring Billing Detail" (86 kolom) ----
    Acuan: file user "Monitoring_Billing_Detail_2027xx ….xlsx" (unduhan OLAP
@@ -1466,7 +1477,7 @@ export default function HomePage() {
   const ebTabRef = useRef<Window | null>(null);
   const ebPend = useRef<Map<string, { resolve: (v: EbRes) => void; timer: ReturnType<typeof setTimeout> }>>(new Map());
   const ebStop = useRef(false);
-  const [ebThblrek, setEbThblrek] = useState<string>(ebNextMonth());
+  const [ebThblrek, setEbThblrek] = useState<string>(ebBulanAwal());
   const [ebUnitups, setEbUnitups] = useState<string[]>(["SEMUA"]);
   const [ebKlps, setEbKlps] = useState<string[]>(["SEMUA"]);
   const [ebTarifs, setEbTarifs] = useState<string[]>(["SEMUA"]);
@@ -1643,6 +1654,21 @@ export default function HomePage() {
     return ebKogols.includes(String(r.kogol ?? "").trim());
   }, [ebKogols]);
 
+  /* sebaran nilai kogol pada kumpulan baris — untuk log diagnostik, supaya
+     langsung terlihat nilai kogol apa saja yang benar-benar ada di data
+     (termasuk baris yang kogol-nya kosong) */
+  const ebKogolSebaran = useCallback((rows: Record<string, unknown>[]): string => {
+    const c = new Map<string, number>();
+    let kosong = 0;
+    rows.forEach((r) => {
+      const v = String(r.kogol ?? "").trim();
+      if (v === "") kosong++;
+      else c.set(v, (c.get(v) ?? 0) + 1);
+    });
+    const bag = [...c.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([k, n]) => `${k}=${nf.format(n)}`).join(" · ");
+    return (bag || "tidak ada nilai kogol") + (kosong ? ` · (kosong)=${nf.format(kosong)}` : "");
+  }, []);
+
   const ebUnitsTerpilih = useCallback(
     () => (ebUnitups.includes("SEMUA") ? [""] : ebUnitups.filter((u) => u !== "SEMUA")),
     [ebUnitups]
@@ -1732,13 +1758,26 @@ export default function HomePage() {
       }
       totalSemua += r.totalItems ?? 0;
       ebLogPush(`${label}: ${nf.format(r.totalItems ?? 0)} baris`);
+      /* pratinjau kogol: kogol TIDAK bisa dikirim ke API (difilter di aplikasi
+         setelah data diambil) — ambil 1 halaman contoh supaya langsung
+         terlihat nilai kogol yang benar-benar ada di data unitup ini */
+      if (!ebKogols.includes("SEMUA") && ebKogols.length && (r.totalItems ?? 0) > 0) {
+        const s = await ebReq("page", ebFilterNow(q.unitup, q.tarif, q.daya, q.posting), 0, 1000);
+        const sRows = s.ok ? s.rows ?? [] : [];
+        if (sRows.length)
+          ebLogPush(`   pratinjau kogol (${nf.format(sRows.length)} baris pertama): ${ebKogolSebaran(sRows)}`);
+      }
     }
     ebLogPush(`TOTAL: ${nf.format(totalSemua)} baris (${combos.length} kueri di atas dijumlah)`);
+    if (totalSemua === 0)
+      ebLogPush(
+        `TOTAL 0 — kemungkinan: (1) bulan rekening belum ada datanya (bulan DEPAN baru terisi menjelang akhir bulan — coba tombol ‹), (2) filter kode proses / tarif / daya / posting terlalu sempit, (3) unitup salah.`
+      );
     if (!ebKogols.includes("SEMUA") && ebKogols.length)
       ebLogPush(
-        `Catatan: filter kogol ${ebKogols.join("/")} diterapkan SETELAH data diambil — angka di atas belum termasuk filter kogol.`
+        `Catatan: kogol tidak bisa dikirim ke API — filter kogol ${ebKogols.join("/")} diterapkan SETELAH data diambil (lihat baris pratinjau di atas untuk nilai kogol yang ada di data).`
       );
-  }, [ebStat, ebReq, ebCombos, ebUnitsTerpilih, ebKlps, ebThblrek, ebTarifs, ebDayas, ebPostings, ebKogols, ebLogPush, ebSumber, ebIdpelList, ebFilterIdpel, ebUnitupDariIdpel, ebFilterNow]);
+  }, [ebStat, ebReq, ebCombos, ebUnitsTerpilih, ebKlps, ebThblrek, ebTarifs, ebDayas, ebPostings, ebKogols, ebKogolSebaran, ebLogPush, ebSumber, ebIdpelList, ebFilterIdpel, ebUnitupDariIdpel, ebFilterNow]);
 
   const ebAmbil = useCallback(async () => {
     if (ebRun) return;
@@ -2020,17 +2059,22 @@ export default function HomePage() {
         }
       }
       if (ebStop.current) throw new Error("DIHENTIKAN");
-      if (all.length === 0) throw new Error("0 baris ditemukan untuk filter ini — ubah filter lalu ulangi.");
+      if (all.length === 0)
+        throw new Error(
+          "0 baris ditemukan untuk filter ini — cek bulan rekening (field YYYYMM: bulan DEPAN biasanya belum ada datanya, coba tombol ‹) serta filter kode proses/tarif/daya/posting, lalu ulangi."
+        );
 
       /* ---- FILTER KOGOL (client-side, multi-pilih): kolom BY data AP2T ---- */
       if (!ebKogols.includes("SEMUA") && ebKogols.length) {
         const adaKolom = all.some((r) => r.kogol !== undefined);
         if (adaKolom) {
           const n0 = all.length;
+          const sebaran = ebKogolSebaran(all);
+          ebLogPush(`Sebaran kogol di ${nf.format(n0)} baris terambil: ${sebaran}`);
           all = all.filter(ebKogolCocok);
           ebLogPush(`Filter kogol ${ebKogols.join("/")}: ${nf.format(all.length)} dari ${nf.format(n0)} baris (kolom KOGOL)`);
           if (all.length === 0)
-            throw new Error(`0 baris setelah filter kogol ${ebKogols.join("/")} — coba nilai lain atau SEMUA.`);
+            throw new Error(`0 baris setelah filter kogol ${ebKogols.join("/")} — sebaran kogol di data terambil: ${sebaran}. Coba nilai yang muncul di sebaran itu, atau SEMUA.`);
         } else {
           ebLogPush(`Perhatian: kolom KOGOL tidak ada di respons API — filter kogol dilewati (${nf.format(all.length)} baris tetap dipakai).`);
         }
@@ -2250,7 +2294,7 @@ export default function HomePage() {
     } finally {
       setEbRun(false);
     }
-  }, [ebRun, ebStat, ebUnitsTerpilih, ebCombos, ebKlps, ebThblrek, ebTarifs, ebDayas, ebPostings, ebPar, ebReq, ebFilterNow, ebFilterIdpel, ebUnitupDariIdpel, ebIdpelIsi, ebKogolCocok, ebLogPush, ebMode, ebSumber, ebIdpelList, ebKogols]);
+  }, [ebRun, ebStat, ebUnitsTerpilih, ebCombos, ebKlps, ebThblrek, ebTarifs, ebDayas, ebPostings, ebPar, ebReq, ebFilterNow, ebFilterIdpel, ebUnitupDariIdpel, ebIdpelIsi, ebKogolCocok, ebKogolSebaran, ebLogPush, ebMode, ebSumber, ebIdpelList, ebKogols]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -5001,6 +5045,12 @@ export default function HomePage() {
                   </button>
                   <span className="text-[10px] text-slate-400">kosong = semua bulan</span>
                 </div>
+                {ebThblrek.length === 6 &&
+                  Number(ebThblrek) > Number(`${new Date().getFullYear()}${String(new Date().getMonth() + 1).padStart(2, "0")}`) && (
+                    <p className="mt-1 text-[10px] font-bold leading-snug text-amber-600">
+                      Bulan DEPAN — rekening bulan ini biasanya baru terbit menjelang akhir bulan; jika hasil 0 baris, coba bulan ini (tombol ‹).
+                    </p>
+                  )}
               </div>
               {/* unitup + kode proses — hanya mode filter (mode idpel mengabaikan) */}
               {ebSumber === "filter" && (
@@ -5343,7 +5393,7 @@ export default function HomePage() {
               <li>Token kedaluwarsa? Login ulang di tab AP2T, lalu klik "Mulai Ambil Data" lagi.</li>
               <li>Mode <b>MASUK DATABASE OTOMATIS</b>: data masuk sebagai DPM periode INI, BLTH otomatis dari thblrek — alur jadi <b>Login New AP2T → Ceklis Evaluasi</b> (tanpa unduh/unggah manual).</li>
               <li>Mode <b>Unduh Excel saja</b>: alur lama <b>Login New AP2T</b> → <b>Unggah Data</b> → <b>Ceklis Evaluasi</b>.</li>
-              <li>Mode <b>Unduh Murni — New AP2T (86 kolom)</b>: format persis unduhan New AP2T / OLAP (kolom No · thblrek · idpel · … · kogol (kolom BY) · msg) — nilai murni, format angka #,##0, daya s/d 30.000.000 VA (SEMUA), plus sheet <b>TOTAL</b> (Σ per kolom biaya/kWh). Gabungkan dengan <b>filter kogol multi-pilih</b> (kolom BY data AP2T — nilainya hanya 0/1/2/3/4) untuk fokus ke golongan tertentu. Kolom pemkwh/jamnyala/pemkvarh/pemkwh_real dihitung otomatis dari data bila API tidak mengirimkannya.</li>
+              <li>Mode <b>Unduh Murni — New AP2T (86 kolom)</b>: format persis unduhan New AP2T / OLAP (kolom No · thblrek · idpel · … · kogol (kolom BY) · msg) — nilai murni, format angka #,##0, daya s/d 30.000.000 VA (SEMUA), plus sheet <b>TOTAL</b> (Σ per kolom biaya/kWh). Gabungkan dengan <b>filter kogol multi-pilih</b> (kolom BY data AP2T — nilainya hanya 0/1/2/3/4) untuk fokus ke golongan tertentu; kogol tidak bisa dikirim ke API sehingga difilter SETELAH data diambil — jika hasilnya 0, lihat baris <b>"Sebaran kogol"</b> di log proses: itu menampilkan nilai kogol yang benar-benar ada di data (baris dengan kogol kosong ikut terhitung), lalu coba nilai yang muncul di sana. Kolom pemkwh/jamnyala/pemkvarh/pemkwh_real dihitung otomatis dari data bila API tidak mengirimkannya.</li>
               <li>Mode <b>Unduh OLAP Lama — DIL (89 kolom)</b>: format persis unduhan OLAP lama (file acuan "DIL TNI POLRI ….xls") — 89 kolom UPPERCASE, identitas disimpan sebagai teks &amp; biaya/stan sebagai angka murni (format General) seperti acuan. <b>RPPLN = RPPTL + RPMAT</b> dihitung; <b>DLPD &amp; DLPD_LM</b> dari kolom dlpd AP2T; <b>DLPD_FKM / DLPD_KVARH / DLPD_3BLN / DLPD_JNSMUTASI / DLPD_TGLBACA</b> = teks aturan DLPD (3BLN diisi "&lt;= 50%" karena rata-rata 3 bulan tidak tersedia dari satu bulan data; JNSMUTASI otomatis "REKENING PECAHAN" bila dlpd = J); FAKMKVARH apa adanya (kosong bila tak ada meter kVArh — seperti file acuan). Nama file "OLAP LAMA &lt;BLTH&gt;.xlsx" (ditambah KOGOL bila difilter); untuk file DIL TNI/POLRI, ganti namanya sendiri atau gunakan mode Daftar idpel.</li>
               <li>Mode <b>Daftar idpel</b>: tempel banyak idpel → data dicari SATU PER SATU (paralel) → hasil digabung jadi satu Excel Murni (86 kolom + sheet TOTAL). Bentuk kueri diuji otomatis dengan idpel pertama (idpel teks/angka × unitup dari 5 digit awal idpel / SEMUA) lalu dikunci; idpel yang kosong dicoba ulang unitup SEMUA. Idpel yang tidak ditemukan dilaporkan di log. Wajib isi bulan rekening (satu bulan saja). Tidak tersedia untuk MASUK DATABASE (datanya sebagian — akan menimpa data bulan itu).</li>
             </ul>
