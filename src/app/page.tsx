@@ -4936,8 +4936,8 @@ export default function HomePage() {
               ? "Mulai Ambil → Masuk Database"
               : ebMode === "olap"
               ? ebSumber === "idpel"
-                ? `Cari & Unduh → OLAP DIL (${nf.format(ebIdpelList.length)} idpel)`
-                : "Mulai Ambil → Unduh OLAP (DIL)"
+                ? `Cari & Unduh → OLAP (${nf.format(ebIdpelList.length)} idpel)`
+                : "Mulai Ambil → Unduh OLAP (86 kolom)"
               : "Mulai Ambil → Unduh Excel"}
           </button>
           {ebRun && (
