@@ -1548,6 +1548,26 @@ export default function HomePage() {
           (rows ?? []).filter((row) => String(row.idpel ?? "").trim() === idpel);
         let bentuk = { angka: false, prefix: true };
         let adaResponsAneh = false;
+        /* satu percobaan kueri — dipakai probe & worker; fatal = token/tab */
+        const cobaKueri = async (
+          idpel: string,
+          unitup: string,
+          angka: boolean
+        ): Promise<{ fatal: boolean; ok: boolean; rows: Record<string, unknown>[]; err: string | null }> => {
+          const r = await ebReq("page", ebFilterIdpel(ebIdpelIsi(idpel, angka), unitup), 0, 20000);
+          if (!r.ok) {
+            if (r.error === "TOKEN_EXPIRED" || r.error === "TOKEN_KOSONG" || r.error === "TAB_TUTUP") {
+              if (!errTek) errTek = r.pesan || r.error || "permintaan gagal";
+              return { fatal: true, ok: false, rows: [], err: errTek };
+            }
+            return { fatal: false, ok: false, rows: [], err: r.pesan || r.error || "gagal" };
+          }
+          if ((r.totalItems ?? 0) > 0 && !(r.rows ?? []).length && !adaResponsAneh) {
+            adaResponsAneh = true;
+            ebLogPush("Perhatian: API melaporkan ada data (totalItems > 0) tetapi 0 baris diterima — bentuk respons berubah? bila hasil kosong terus, laporkan hal ini.");
+          }
+          return { fatal: false, ok: true, rows: cocokIdpel(r.rows, idpel), err: null };
+        };
         setEbTeks(`Menguji bentuk kueri dengan idpel pertama (${daftar[0]})…`);
         {
           const kandidat = [
@@ -1560,32 +1580,44 @@ export default function HomePage() {
           let pernahOk = false;
           let terkunci = false;
           for (const k of kandidat) {
-            if (ebStop.current) break;
+            if (ebStop.current || errTek) break;
             const u = k.prefix ? ebUnitupDariIdpel(daftar[0]) : "";
-            const r = await ebReq("page", ebFilterIdpel(ebIdpelIsi(daftar[0], k.angka), u), 0, 20000);
-            if (!r.ok) {
-              if (!errPertama) errPertama = r.pesan || r.error || "gagal";
+            const h = await cobaKueri(daftar[0], u, k.angka);
+            if (h.fatal) break;
+            if (!h.ok) {
+              if (!errPertama) errPertama = h.err;
               continue;
             }
             pernahOk = true;
-            if (r.ok && (r.totalItems ?? 0) > 0 && !(r.rows ?? []).length && !adaResponsAneh) {
-              adaResponsAneh = true;
-              ebLogPush("Perhatian: API melaporkan ada data (totalItems > 0) tetapi 0 baris diterima — bentuk respons berubah? bila hasil kosong terus, laporkan hal ini.");
-            }
-            if (cocokIdpel(r.rows, daftar[0]).length) {
+            if (h.rows.length) {
               bentuk = { angka: k.angka, prefix: k.prefix };
               terkunci = true;
               ebLogPush(`Bentuk kueri COCOK: ${k.label} — dipakai untuk seluruh daftar.`);
               break;
             }
           }
-          if (errPertama) {
-            if (!pernahOk)
-              throw new Error(
-                `Semua bentuk kueri idpel ditolak API AP2T (${errPertama}) — pastikan tab AP2T terbuka & token hidup, lalu coba lagi.`
-              );
-            ebLogPush(`Catatan: sebagian bentuk kueri ditolak (${errPertama}) — lanjut dengan bentuk terbaik.`);
+          /* bila semua bentuk ditolak (mis. API menolak unitup kosong dan
+             prefix idpel pertama tidak dikenal) — coba unitup dikenal */
+          if (!terkunci && !pernahOk && !errTek && !ebStop.current) {
+            for (const u of AP2T_UNITS) {
+              const h = await cobaKueri(daftar[0], u, false);
+              if (h.fatal) break;
+              if (!h.ok) continue;
+              pernahOk = true;
+              if (h.rows.length) {
+                bentuk = { angka: false, prefix: true };
+                terkunci = true;
+                ebLogPush(`Bentuk kueri COCOK: idpel teks · unitup ${u} (API menolak unitup kosong) — dipakai untuk seluruh daftar.`);
+                break;
+              }
+            }
           }
+          if (errPertama && !pernahOk && !errTek)
+            throw new Error(
+              `Semua bentuk kueri idpel ditolak API AP2T (${errPertama}) — pastikan tab AP2T terbuka & token hidup, lalu coba lagi.`
+            );
+          if (errPertama && pernahOk)
+            ebLogPush(`Catatan: sebagian bentuk kueri ditolak (${errPertama}) — lanjut dengan bentuk terbaik.`);
           if (!terkunci && pernahOk)
             ebLogPush(`Idpel pertama (${daftar[0]}) belum ditemukan saat uji bentuk — daftar tetap diproses dengan bentuk standar.`);
         }
@@ -1599,54 +1631,45 @@ export default function HomePage() {
               const u0 = bentuk.prefix ? ebUnitupDariIdpel(ip) : "";
               let rows: Record<string, unknown>[] = [];
               let err: string | null = null;
-              /* A — bentuk terkunci */
-              let r = await ebReq("page", ebFilterIdpel(ebIdpelIsi(ip, bentuk.angka), u0), 0, 20000);
-              if (!r.ok) {
-                if (r.error === "TOKEN_EXPIRED" || r.error === "TOKEN_KOSONG" || r.error === "TAB_TUTUP") {
-                  if (!errTek) errTek = r.pesan || r.error || "permintaan gagal";
-                  return;
+              /* A — bentuk terkunci (unitup prefix), lalu unitup SEMUA;
+                 bila SEMUA menjawab OK tapi kosong → yakin tidak ada */
+              let habisSemua = false;
+              for (const u of u0 !== "" ? [u0, ""] : [""]) {
+                if (ebStop.current || errTek) return;
+                const h = await cobaKueri(ip, u, bentuk.angka);
+                if (h.fatal) return;
+                if (h.rows.length) {
+                  rows = h.rows;
+                  break;
                 }
-                err = r.pesan || r.error || "gagal";
-              } else {
-                if ((r.totalItems ?? 0) > 0 && !(r.rows ?? []).length && !adaResponsAneh) {
-                  adaResponsAneh = true;
-                  ebLogPush("Perhatian: API melaporkan totalItems > 0 tetapi 0 baris diterima — bentuk respons berubah? bila hasil kosong terus, laporkan hal ini.");
-                }
-                rows = cocokIdpel(r.rows, ip);
+                if (h.err && !err) err = h.err;
+                if (u === "" && h.ok) habisSemua = true;
               }
-              /* B — unitup SEMUA (prefix tidak cocok / idpel pindah unitup) */
-              if (!rows.length && !errTek && !ebStop.current) {
-                r = await ebReq("page", ebFilterIdpel(ebIdpelIsi(ip, bentuk.angka), ""), 0, 20000);
-                if (!r.ok) {
-                  if (r.error === "TOKEN_EXPIRED" || r.error === "TOKEN_KOSONG" || r.error === "TAB_TUTUP") {
-                    if (!errTek) errTek = r.pesan || r.error || "permintaan gagal";
-                    return;
+              /* B — SEMUA ditolak API: sapu unitup dikenal satu per satu
+                 (prefix bisa ≠ unitup sebenarnya pada sebagian kecil idpel) */
+              if (!rows.length && !habisSemua && !errTek && !ebStop.current) {
+                for (const u of AP2T_UNITS) {
+                  if (u === u0) continue;
+                  if (ebStop.current || errTek) return;
+                  const h = await cobaKueri(ip, u, bentuk.angka);
+                  if (h.fatal) return;
+                  if (h.rows.length) {
+                    rows = h.rows;
+                    break;
                   }
-                  if (!err) err = r.pesan || r.error || "gagal";
-                } else rows = cocokIdpel(r.rows, ip);
+                  if (h.err && !err) err = h.err;
+                }
               }
               /* C — tipe idpel lain + unitup SEMUA (upaya terakhir; bila
-                 A tadi ERROR, bentuk dikunci ulang untuk idpel berikutnya) */
-              if (!rows.length && !errTek && !ebStop.current) {
-                r = await ebReq("page", ebFilterIdpel(ebIdpelIsi(ip, !bentuk.angka), ""), 0, 20000);
-                if (!r.ok) {
-                  if (r.error === "TOKEN_EXPIRED" || r.error === "TOKEN_KOSONG" || r.error === "TAB_TUTUP") {
-                    if (!errTek) errTek = r.pesan || r.error || "permintaan gagal";
-                    return;
-                  }
-                  if (!err) err = r.pesan || r.error || "gagal";
-                } else {
-                  const c = cocokIdpel(r.rows, ip);
-                  if (c.length) {
-                    rows = c;
-                    if (err) {
-                      bentuk = { angka: !bentuk.angka, prefix: false };
-                      err = null;
-                      ebLogPush(
-                        `Bentuk kueri DIGANTI: idpel ${bentuk.angka ? "angka" : "teks"} · unitup SEMUA — dipakai untuk idpel berikutnya.`
-                      );
-                    }
-                  }
+                 berhasil, bentuk dikunci ulang untuk idpel berikutnya) */
+              if (!rows.length && !habisSemua && err && !errTek && !ebStop.current) {
+                const h = await cobaKueri(ip, "", !bentuk.angka);
+                if (!h.fatal && h.rows.length) {
+                  rows = h.rows;
+                  bentuk = { angka: !bentuk.angka, prefix: false };
+                  ebLogPush(
+                    `Bentuk kueri DIGANTI: idpel ${bentuk.angka ? "angka" : "teks"} · unitup SEMUA — dipakai untuk idpel berikutnya.`
+                  );
                 }
               }
               if (rows.length) {
