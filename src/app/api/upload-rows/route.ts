@@ -93,7 +93,7 @@ export async function GET(_req: NextRequest) {
           { status: 500 }
         );
       }
-      const urut = (full ?? []).slice().sort((a, b) => b.id - a.id);
+      const urut = (full ?? []).slice().sort((a: { id: number }, b: { id: number }) => b.id - a.id);
       for (const u of urut) {
         const arr = Array.isArray(u.data) ? (u.data as Record<string, unknown>[]) : [];
         for (const r of arr) {

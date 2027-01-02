@@ -289,17 +289,30 @@ function ap2tMapRowOLAP(r: Record<string, unknown>): (string | number | null)[] 
       if (sah !== null && sla !== null && fkm > 0) return Math.round((sah - sla) * fkm);
       return null;
     })();
+  /* RPPLN = jumlah komponen tagihan TANPA PPN (rumus OLAP; 120/120 baris
+     DIL asli cocok) — dipakai bila API tidak mengirim kolomnya */
+  const rppln =
+    ambil("RPPLN") ??
+    (() => {
+      const comps = [r.rpptl, r.rptb, r.rpbpju, r.rpbptrafo, r.rpsewatrafo, r.rpsewakap, r.rpangsa, r.rpangsb, r.rpangsc, r.rpmat];
+      if (comps.every((v) => v === null || v === undefined || v === "")) return null;
+      return comps.reduce<number>((a, v) => a + (ap2tNum(v) ?? 0), 0);
+    })();
   return OLAP_COLS.map((c) => {
     if (c === "PEMKWH") return pemkwh;
     if (c === "JAMNYALA") return jamnyala;
     if (c === "PEMKVARH") return pemkvarh;
+    if (c === "RPPLN") return rppln;
     return ambil(c);
   });
 }
 
-/* opsi kogol — kode golongan PLN (30/31/32 biasanya lembaga pemerintah/
-   TNI-POLRI; nilai dicocokkan ke kolom KOGOL sekaligus PEMDA data) */
-const AP2T_KOGOLS = ["SEMUA","1","2","20","21","22","23","24","30","31","32","34","40","41","42","43","50","51","52","53","60","61","62","63","70","71","80","81"];
+/* opsi kogol — kode golongan PLN, kolom BY data AP2T "Monitoring Billing
+   Detail" (nilai yang benar-benar muncul di data AP2T UP3 Banyuwangi:
+   0, 1, 2, 3, 4 — kogol 3 didominasi tarif P3/PJU). 30/31/32 = segmen
+   lembaga (DIL) — kode segmen itu ada di kolom PEMDA (BX) sehingga nilai
+   kogol dicocokkan ke kolom KOGOL sekaligus PEMDA (32 = TNI/POLRI). */
+const AP2T_KOGOLS = ["SEMUA","0","1","2","3","4","5","30","31","32"];
 function ebShiftMonth(v: string, d: number): string {
   const now = new Date();
   const s = String(v || "").replace(/\D/g, "") || ebNextMonth();
@@ -4340,9 +4353,10 @@ export default function HomePage() {
             <b>BARU — Download OLAP &amp; Daftar idpel:</b> tujuan hasil kini punya mode{" "}
             <b>Unduh OLAP — format DIL (89 kolom)</b> persis seperti unduhan OLAP AP2T
             (identitas, semua biaya RP…, stan lengkap, PEMKWH/JAMNYALA/PEMKVARH,{" "}
-            KOGOL/SUBKOGOL). Tersedia pula <b>filter Kogol</b> (mis. 30/31/32 — DIL
-            TNI/POLRI) dan mode <b>Daftar idpel</b>: tempel banyak idpel → data dicari
-            satu per satu → hasil digabung jadi satu Excel OLAP.
+            KOGOL/SUBKOGOL/PEMDA). Tersedia pula <b>filter Kogol</b> — kolom BY
+            data AP2T (nilai di data nyata: 0–4; 30/31/32 = segmen lembaga DIL,
+            32 = TNI/POLRI) — dan mode <b>Daftar idpel</b>: tempel banyak idpel →
+            data dicari satu per satu → hasil digabung jadi satu Excel OLAP.
           </p>
         </div>
 
@@ -4592,24 +4606,33 @@ export default function HomePage() {
               </div>
                 </>
               )}
-              {/* kogol — kode golongan (30/32 = lembaga pemerintah / TNI-POLRI);
+              {/* kogol — kode golongan, kolom BY data AP2T Monitoring Billing
+                  Detail; 30/31/32 = segmen lembaga (DIL) di kolom PEMDA (BX) —
                   dicocokkan ke kolom KOGOL + PEMDA setelah data diambil */}
               <div>
                 <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
-                  Kogol <span className="font-normal normal-case text-slate-400">(kode golongan)</span>
+                  Kogol <span className="font-normal normal-case text-slate-400">(kolom BY data AP2T)</span>
                 </p>
                 <select
                   value={ebKogol}
                   onChange={(e) => setEbKogol(e.target.value)}
-                  title="Filter kogol — dicocokkan ke kolom KOGOL dan PEMDA data setelah diambil (mis. 32 untuk DIL TNI/POLRI)"
+                  title="Filter kogol — kolom BY (KOGOL) data AP2T Monitoring Billing Detail; 30/31/32 segmen lembaga DIL dicocokkan juga ke kolom PEMDA (32 = TNI/POLRI)"
                   className="mt-1.5 w-full appearance-none rounded-lg border-2 border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 outline-none transition focus:border-amber-500"
                 >
-                  {AP2T_KOGOLS.map((k) => (
-                    <option key={k} value={k}>{k === "SEMUA" ? "SEMUA" : k}</option>
-                  ))}
+                  <option value="SEMUA">SEMUA</option>
+                  <optgroup label="Kogol — kolom BY data AP2T">
+                    {AP2T_KOGOLS.filter((k) => k !== "SEMUA" && Number(k) < 30).map((k) => (
+                      <option key={k} value={k}>{k}</option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Segmen PEMDA — DIL lembaga">
+                    {AP2T_KOGOLS.filter((k) => Number(k) >= 30).map((k) => (
+                      <option key={k} value={k}>{k === "32" ? "32 — TNI/POLRI" : k}</option>
+                    ))}
+                  </optgroup>
                 </select>
                 <p className="mt-1 text-[9.5px] leading-snug text-slate-400">
-                  contoh: 30 / 31 / 32 = lembaga pemerintah · TNI/POLRI
+                  kolom BY data AP2T (di data UP3 BWG muncul: 0–4) · 30/31/32 = segmen lembaga DIL — dicocokkan juga ke kolom PEMDA (32 = TNI/POLRI)
                 </p>
               </div>
               <div>
@@ -4693,7 +4716,7 @@ export default function HomePage() {
                 <b>PEMKWH/JAMNYALA/PEMKVARH</b>, <b>KOGOL/SUBKOGOL/PEMDA</b>, FAKM/FAKMKVARH, dan DLPD.{" "}
                 {ebSumber === "idpel"
                   ? "Cocok untuk mengambil data daftar idpel tertentu (mis. DIL segmen tertentu)."
-                  : "Gabungkan dengan filter kogol (mis. 30/32) untuk membuat DIL segmen seperti TNI/POLRI."}
+                  : "Gabungkan dengan filter kogol (kolom BY; 32 = segmen TNI/POLRI via kolom PEMDA) untuk membuat DIL segmen."}
               </>
             ) : (
               <>
@@ -4827,7 +4850,7 @@ export default function HomePage() {
               <li>Token kedaluwarsa? Login ulang di tab AP2T, lalu klik "Mulai Ambil Data" lagi.</li>
               <li>Mode <b>MASUK DATABASE OTOMATIS</b>: data masuk sebagai DPM periode INI, BLTH otomatis dari thblrek — alur jadi <b>Login New AP2T → Ceklis Evaluasi</b> (tanpa unduh/unggah manual).</li>
               <li>Mode <b>Unduh Excel saja</b>: alur lama <b>Login New AP2T</b> → <b>Unggah Data</b> → <b>Ceklis Evaluasi</b>.</li>
-              <li>Mode <b>Unduh OLAP (DIL 89 kolom)</b>: format persis unduhan OLAP AP2T (contoh: DIL TNI/POLRI) — gabungkan dengan <b>filter kogol</b> (mis. 30/31/32) untuk DIL segmen tertentu. Kolom PEMKWH/JAMNYALA/PEMKVARH dihitung otomatis dari data bila API tidak mengirimkannya.</li>
+              <li>Mode <b>Unduh OLAP (DIL 89 kolom)</b>: format persis unduhan OLAP AP2T (contoh: DIL TNI/POLRI) — gabungkan dengan <b>filter kogol</b> (kolom BY data AP2T: 0–4; 30/31/32 = segmen lembaga via kolom PEMDA, 32 = TNI/POLRI) untuk DIL segmen tertentu. Kolom PEMKWH/JAMNYALA/PEMKVARH/RPPLN dihitung otomatis dari data bila API tidak mengirimkannya.</li>
               <li>Mode <b>Daftar idpel</b>: tempel banyak idpel → data dicari SATU PER SATU (paralel) → hasil digabung jadi satu Excel OLAP. Idpel yang tidak ditemukan dilaporkan di log. Tidak tersedia untuk MASUK DATABASE (datanya sebagian — akan menimpa data bulan itu).</li>
             </ul>
           </div>
