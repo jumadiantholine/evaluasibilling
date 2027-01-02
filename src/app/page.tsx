@@ -22,6 +22,7 @@ import {
   Search,
   Send,
   Sigma,
+  SlidersHorizontal,
   Trash2,
   UploadCloud,
   Users,
@@ -229,6 +230,76 @@ function ebNextMonth(): string {
   const t = new Date(d.getFullYear(), d.getMonth() + 1, 1);
   return `${t.getFullYear()}${String(t.getMonth() + 1).padStart(2, "0")}`;
 }
+
+/* ---- format OLAP / DIL "Monitoring Billing Detail" (89 kolom) ----
+   Acuan: file "DIL TNI POLRI ... .xls" (unduhan OLAP AP2T) — nama kolom
+   API AP2T = huruf kecil dari nama kolom ini (thblrek, sahlwbp_cabut,
+   dayamax_wbp, dlpd_lm, …) sehingga pemetaan cukup lower-case + beberapa
+   turunan (PEMKWH/JAMNYALA/PEMKVARH) bila API tidak mengirimkannya. */
+const OLAP_COLS = [
+  "THBLREK","IDPEL","NAMA","ALAMAT","NOBANG","KETNOBANG","RT","NODLMRT",
+  "KETNODLMRT","RW","KODEPOS","KDGARDU","NAMAGARDU","KDDK","UNITAP","UNITUP",
+  "TARIF","KDPT","KDPT_2","DAYA","KDPROSESKLP","POSTINGBILLING","MSG","RPPTL",
+  "RPTB","RPPPN","RPBPJU","RPBPTRAFO","RPSEWATRAFO","RPSEWAKAP","RPANGSA",
+  "RPANGSB","RPANGSC","RPMAT","RPPLN","RPTAG","RPBK1","RPBK2","RPBK3","RPLWBP",
+  "RPWBP","RPBLOK3","RPKVARH","KWHLWBP","KWHWBP","BLOK3","SLALWBP",
+  "SAHLWBP_CABUT","SLALWBP_PASANG","SAHLWBP","SLAWBP","SAHWBP_CABUT",
+  "SLAWBP_PASANG","SAHWBP","SLAKVARH","SAHKVARH_CABUT","SLAKVARH_PASANG",
+  "SAHKVARH","SAHLWBP_EXP","SAHWBP_EXP","SAHKVARH_EXP","SAHLWBP_CABUT_EXP",
+  "SLALWBP_PASANG_EXP","SAHWBP_CABUT_EXP","SLAWBP_PASANG_EXP",
+  "SAHKVARH_CABUT_EXP","SLAKVARH_PASANG_EXP","PEMKWH","JAMNYALA","PEMKVARH",
+  "KELBKVARH","DAYAMAKS","DAYAMAX_WBP","PEMDA","KOGOL","SUBKOGOL","FAKM",
+  "FAKMKVARH","TGLCABUTPASANG","DLPD","DLPD_LM","DLPD_FKM","DLPD_KVARH",
+  "DLPD_3BLN","DLPD_JNSMUTASI","DLPD_TGLBACA","ALASAN_KOREKSI",
+  "JAMNYALA600","JAMNYALA400",
+];
+
+/* lebar kolom rapat untuk sheet OLAP (nama/alamat lebih lebar) */
+const OLAP_WCH: Record<string, number> = { NAMA: 32, ALAMAT: 36, IDPEL: 13.5, KDGARDU: 20, NAMAGARDU: 12, KDDK: 14, DLPD: 22, DLPD_LM: 22, DLPD_FKM: 30, DLPD_KVARH: 20, DLPD_3BLN: 18, DLPD_JNSMUTASI: 14, DLPD_TGLBACA: 30, ALASAN_KOREKSI: 14 };
+
+/* baris API AP2T (objek, huruf kecil) → 89 kolom DIL/OLAP */
+function ap2tMapRowOLAP(r: Record<string, unknown>): (string | number | null)[] {
+  const ambil = (nama: string): string | number | null => {
+    const v = r[nama.toLowerCase()];
+    if (v === null || v === undefined) return null;
+    if (typeof v === "number") return v;
+    const t = String(v).replace(/\s+$/g, "");
+    return t === "" ? null : t;
+  };
+  /* turunan bila API tidak mengirim kolomnya (rumus sama dengan OLAP):
+     PEMKWH = KWHLWBP + KWHWBP; JAMNYALA = PEMKWH×1000/DAYA;
+     PEMKVARH = (SAHKVARH − SLAKVARH) × FAKMKVARH */
+  const pemkwh =
+    ambil("PEMKWH") ??
+    (() => {
+      const a = ap2tNum(r.kwhlwbp) ?? 0;
+      const b = ap2tNum(r.kwhwbp) ?? 0;
+      return a + b > 0 ? a + b : null;
+    })();
+  const daya = ap2tNum(r.daya) ?? 0;
+  const jamnyala =
+    ambil("JAMNYALA") ??
+    (pemkwh !== null && daya > 0 ? Math.round((Number(pemkwh) * 1000) / daya) : null);
+  const pemkvarh =
+    ambil("PEMKVARH") ??
+    (() => {
+      const sah = ap2tNum(r.sahkvarh);
+      const sla = ap2tNum(r.slakvarh);
+      const fkm = ap2tNum(r.fakmkvarh) ?? ap2tNum(r.fakm) ?? 0;
+      if (sah !== null && sla !== null && fkm > 0) return Math.round((sah - sla) * fkm);
+      return null;
+    })();
+  return OLAP_COLS.map((c) => {
+    if (c === "PEMKWH") return pemkwh;
+    if (c === "JAMNYALA") return jamnyala;
+    if (c === "PEMKVARH") return pemkvarh;
+    return ambil(c);
+  });
+}
+
+/* opsi kogol — kode golongan PLN (30/31/32 biasanya lembaga pemerintah/
+   TNI-POLRI; nilai dicocokkan ke kolom KOGOL sekaligus PEMDA data) */
+const AP2T_KOGOLS = ["SEMUA","1","2","20","21","22","23","24","30","31","32","34","40","41","42","43","50","51","52","53","60","61","62","63","70","71","80","81"];
 function ebShiftMonth(v: string, d: number): string {
   const now = new Date();
   const s = String(v || "").replace(/\D/g, "") || ebNextMonth();
@@ -1172,13 +1243,33 @@ export default function HomePage() {
   const [ebPosting, setEbPosting] = useState("SEMUA");
   const [ebIdpel, setEbIdpel] = useState("");
   const [ebPar, setEbPar] = useState(6);
+  /* filter kogol (kode golongan) — diterapkan pada data setelah diambil,
+     dicocokkan ke kolom KOGOL sekaligus PEMDA (30/32 dst.) */
+  const [ebKogol, setEbKogol] = useState("SEMUA");
+  /* sumber data: filter biasa / daftar banyak idpel */
+  const [ebSumber, setEbSumber] = useState<"filter" | "idpel">("filter");
+  const [ebIdpels, setEbIdpels] = useState("");
   const [ebRun, setEbRun] = useState(false);
   const [ebPct, setEbPct] = useState(0);
   const [ebTeks, setEbTeks] = useState("");
   const [ebLog, setEbLog] = useState<string[]>([]);
   const [ebDone, setEbDone] = useState<{ n: number; file: string | null; blth?: string } | null>(null);
-  /* tujuan hasil ambil data: langsung masuk database (default) / unduh Excel */
-  const [ebMode, setEbMode] = useState<"db" | "file">("db");
+  /* tujuan hasil ambil data: langsung masuk database (default) / unduh Excel
+     57 kolom / unduh Excel OLAP format DIL (89 kolom) */
+  const [ebMode, setEbMode] = useState<"db" | "file" | "olap">("db");
+
+  /* daftar idpel hasil parsing textarea (unik, urut sesuai input) */
+  const ebIdpelList = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const m of String(ebIdpels).match(/\d{8,13}/g) ?? []) {
+      if (!seen.has(m)) {
+        seen.add(m);
+        out.push(m);
+      }
+    }
+    return out;
+  }, [ebIdpels]);
 
   const ebLogPush = useCallback((s: string) => {
     setEbLog((old) => [...old.slice(-140), `[${new Date().toLocaleTimeString("id-ID")}] ${s}`]);
@@ -1275,6 +1366,33 @@ export default function HomePage() {
     [ebThblrek, ebTarif, ebDaya, ebIdpel, ebPosting, ebKlps]
   );
 
+  /* filter khusus mode daftar idpel: hanya bulan + idpel — filter lain
+     (unitup/tarif/daya/posting/klp) di-set SEMUA supaya tiap idpel
+     ditemukan apa adanya */
+  const ebFilterIdpel = useCallback(
+    (idpel: string): Record<string, unknown> => ({
+      thblrek: ebThblrek,
+      unitupi: "51",
+      unitap: "51BWG",
+      unitup: "",
+      tarif: "SEMUA",
+      daya: "SEMUA",
+      idpel,
+      postingbilling: "SEMUA",
+      kdProsesKlp: "SEMUA",
+    }),
+    [ebThblrek]
+  );
+
+  /* filter kogol pada baris mentah API — cocokkan KOGOL atau PEMDA
+     (unduhan OLAP menaruh kode segmen 30/32 di kolom PEMDA) */
+  const ebKogolCocok = useCallback((r: Record<string, unknown>): boolean => {
+    if (ebKogol === "SEMUA") return true;
+    const kg = String(r.kogol ?? "").trim();
+    const pd = String(r.pemda ?? "").trim();
+    return kg === ebKogol || pd === ebKogol;
+  }, [ebKogol]);
+
   const ebUnitsTerpilih = useCallback(
     () => (ebUnitups.includes("SEMUA") ? [""] : ebUnitups.filter((u) => u !== "SEMUA")),
     [ebUnitups]
@@ -1314,6 +1432,16 @@ export default function HomePage() {
       toast.error("Token AP2T belum ada — login di tab AP2T, lakukan 1 pencarian bila perlu.");
       return;
     }
+    if (ebSumber === "idpel") {
+      if (ebIdpelList.length === 0) {
+        toast.error("Daftar idpel masih kosong — tempel minimal satu idpel (boleh dipisah baris / koma / spasi).");
+        return;
+      }
+      if (ebMode === "db") {
+        toast.error("Mode MASUK DATABASE tidak tersedia untuk daftar idpel (datanya sebagian, akan menimpa data bulan itu). Pilih Unduh Excel OLAP / 57 kolom.");
+        return;
+      }
+    }
     const units = ebUnitsTerpilih();
     const klpTxt = ebKlps.includes("SEMUA") ? "SEMUA" : ebKlps.filter((k) => k !== "SEMUA").join("+");
     setEbRun(true);
@@ -1322,11 +1450,79 @@ export default function HomePage() {
     setEbTeks("");
     ebStop.current = false;
     const t0 = Date.now();
-    const all: Record<string, unknown>[] = [];
+    let all: Record<string, unknown>[] = [];
     const C = Math.max(1, Math.min(8, ebPar || 6));
-    const klpLine = `unitup [${units.map(ebULabel).join(", ")}] · klp ${klpTxt} · thblrek ${ebThblrek} · tarif ${ebTarif} · daya ${ebDaya} · posting ${ebPosting} · paralel ×${C}`;
+    const kogolTxt = ebKogol === "SEMUA" ? "" : ` · kogol ${ebKogol} (diterapkan setelah diambil)`;
+    const klpLine =
+      ebSumber === "idpel"
+        ? `daftar ${ebIdpelList.length} idpel · thblrek ${ebThblrek} · paralel ×${C}${kogolTxt}`
+        : `unitup [${units.map(ebULabel).join(", ")}] · klp ${klpTxt} · thblrek ${ebThblrek} · tarif ${ebTarif} · daya ${ebDaya} · posting ${ebPosting} · paralel ×${C}${kogolTxt}`;
     try {
       ebLogPush("Mulai: " + klpLine);
+      if (ebSumber === "idpel") {
+        /* ---- MODE DAFTAR IDPEL: ambil satu-satu, paralel ---- */
+        const daftar = ebIdpelList;
+        let idx = 0;
+        let selesai = 0;
+        let gagal = 0;
+        const ada = new Set<string>();
+        const gagalList: string[] = [];
+        let errTek: string | null = null;
+        const workers = Array.from({ length: C }, async () => {
+          try {
+            while (true) {
+              if (ebStop.current || errTek) return;
+              const i = idx++;
+              if (i >= daftar.length) return;
+              const f = ebFilterIdpel(daftar[i]);
+              const r = await ebReq("page", f, 0, 20000);
+              if (!r.ok) {
+                if (r.error === "TOKEN_EXPIRED" || r.error === "TOKEN_KOSONG" || r.error === "TAB_TUTUP") {
+                  if (!errTek) errTek = r.pesan || r.error || "permintaan gagal";
+                  return;
+                }
+                gagal++;
+                gagalList.push(daftar[i]);
+              } else {
+                const cocok = (r.rows ?? []).filter(
+                  (row) => String(row.idpel ?? "").trim() === daftar[i]
+                );
+                if (cocok.length) {
+                  all.push(...cocok);
+                  ada.add(daftar[i]);
+                }
+              }
+              selesai++;
+              const frac = selesai / daftar.length;
+              const secs = (Date.now() - t0) / 1000;
+              const eta = frac > 0.01 ? Math.round((secs / frac) * (1 - frac)) : NaN;
+              setEbPct(frac * 95);
+              setEbTeks(
+                `idpel ${selesai}/${daftar.length} · ${nf.format(all.length)} baris` +
+                  (isFinite(eta) ? ` · sisa ±${eta >= 60 ? Math.round(eta / 60) + " mnt" : eta + " dtk"}` : "")
+              );
+            }
+          } catch (e) {
+            if (!errTek) errTek = String((e as Error)?.message || e);
+          }
+        });
+        await Promise.all(workers);
+        if (ebStop.current) throw new Error("DIHENTIKAN");
+        if (errTek) throw new Error(errTek);
+        const hilang = daftar.filter((d) => !ada.has(d) && gagalList.indexOf(d) === -1);
+        ebLogPush(
+          `Daftar idpel: ${ada.size}/${daftar.length} ditemukan · total ${nf.format(all.length)} baris` +
+            (gagal ? ` · ${gagal} gagal teknis` : "")
+        );
+        if (gagalList.length)
+          ebLogPush("Idpel gagal diambil: " + gagalList.slice(0, 25).join(", ") + (gagalList.length > 25 ? " …" : ""));
+        if (hilang.length)
+          ebLogPush("Tidak ditemukan (tidak billing / idpel salah): " + hilang.slice(0, 25).join(", ") + (hilang.length > 25 ? " …" : ""));
+        if (all.length === 0)
+          throw new Error(
+            `0 baris — tidak ada satu pun idpel yang ditemukan (cek bulan thblrek ${ebThblrek || "(semua)"} dan daftar idpel).`
+          );
+      } else
       for (let i = 0; i < units.length; i++) {
         const u = units[i];
         const f = ebFilterNow(u);
@@ -1379,6 +1575,20 @@ export default function HomePage() {
       }
       if (ebStop.current) throw new Error("DIHENTIKAN");
       if (all.length === 0) throw new Error("0 baris ditemukan untuk filter ini — ubah filter lalu ulangi.");
+
+      /* ---- FILTER KOGOL (client-side): cocokkan KOGOL atau PEMDA ---- */
+      if (ebKogol !== "SEMUA") {
+        const adaKolom = all.some((r) => r.kogol !== undefined || r.pemda !== undefined);
+        if (adaKolom) {
+          const n0 = all.length;
+          all = all.filter(ebKogolCocok);
+          ebLogPush(`Filter kogol ${ebKogol}: ${nf.format(all.length)} dari ${nf.format(n0)} baris (kolom KOGOL/PEMDA)`);
+          if (all.length === 0)
+            throw new Error(`0 baris setelah filter kogol ${ebKogol} — coba nilai lain atau SEMUA.`);
+        } else {
+          ebLogPush(`Perhatian: kolom KOGOL/PEMDA tidak ada di respons API — filter kogol dilewati (${nf.format(all.length)} baris tetap dipakai).`);
+        }
+      }
 
       /* susun baris API AP2T -> objek per kolom template (57 kolom) */
       const objRows: Record<string, unknown>[] = all.map((r) => {
@@ -1460,8 +1670,8 @@ export default function HomePage() {
         } catch {
           /* riwayat dimuat ulang saat pindah menu */
         }
-      } else {
-        /* ---- MODE FILE: susun Excel seperti biasa ---- */
+      } else if (ebMode === "file") {
+        /* ---- MODE FILE: susun Excel 57 kolom seperti biasa ---- */
         setEbTeks(`Menyusun Excel (${nf.format(all.length)} baris)…`);
         ebLogPush(`Menyusun Excel (${nf.format(all.length)} baris)…`);
         const aoa: (string | number | null)[][] = [AP2T_COLS];
@@ -1478,6 +1688,28 @@ export default function HomePage() {
         setEbPct(100);
         setEbTeks(`SELESAI · ${nf.format(all.length)} baris → ${nama}`);
         ebLogPush(`SELESAI: ${nf.format(all.length)} baris → ${nama}`);
+      } else {
+        /* ---- MODE OLAP: Excel format DIL "Monitoring Billing Detail"
+           (89 kolom) — kolom biaya RP…, stan lengkap, PEMKWH/JAMNYALA/
+           PEMKVARH, KOGOL/SUBKOGOL, FAKM, DLPD ---- */
+        setEbTeks(`Menyusun Excel OLAP/DIL 89 kolom (${nf.format(all.length)} baris)…`);
+        ebLogPush(`Menyusun Excel OLAP/DIL 89 kolom (${nf.format(all.length)} baris)…`);
+        const aoa: (string | number | null)[][] = [OLAP_COLS];
+        for (const r of all) aoa.push(ap2tMapRowOLAP(r));
+        const ws = XLSX.utils.aoa_to_sheet(aoa);
+        ws["!cols"] = OLAP_COLS.map((c) => ({ wch: OLAP_WCH[c] ?? 11 }));
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, "Sheet1");
+        const nama =
+          `DIL ${blthPakai || ebThblrek || "data"}` +
+          (ebKogol !== "SEMUA" ? ` kogol ${ebKogol}` : "") +
+          (ebSumber === "idpel" ? ` ${ebIdpelList.length} idpel` : "") +
+          ` ${all.length} baris.xlsx`;
+        XLSX.writeFile(wb, nama);
+        setEbDone({ n: all.length, file: nama });
+        setEbPct(100);
+        setEbTeks(`SELESAI · ${nf.format(all.length)} baris → ${nama}`);
+        ebLogPush(`SELESAI: ${nf.format(all.length)} baris → ${nama} (format OLAP/DIL 89 kolom)`);
       }
     } catch (e) {
       const msg = String((e as Error)?.message || e);
@@ -1491,7 +1723,7 @@ export default function HomePage() {
     } finally {
       setEbRun(false);
     }
-  }, [ebRun, ebStat, ebUnitsTerpilih, ebKlps, ebThblrek, ebTarif, ebDaya, ebPosting, ebPar, ebReq, ebFilterNow, ebLogPush, ebMode]);
+  }, [ebRun, ebStat, ebUnitsTerpilih, ebKlps, ebThblrek, ebTarif, ebDaya, ebPosting, ebPar, ebReq, ebFilterNow, ebFilterIdpel, ebKogolCocok, ebLogPush, ebMode, ebSumber, ebIdpelList, ebKogol]);
 
   const ebToggle = (list: string[], setList: (v: string[]) => void, v: string) => {
     if (v === "SEMUA") {
@@ -4101,6 +4333,19 @@ export default function HomePage() {
           )}
         </div>
 
+        {/* BARU: download OLAP + daftar idpel + filter kogol */}
+        <div className="mt-3 flex flex-wrap items-start gap-2 rounded-xl bg-amber-50 p-3 ring-1 ring-amber-200">
+          <Zap className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <p className="min-w-[240px] flex-1 text-[11px] leading-relaxed text-amber-900">
+            <b>BARU — Download OLAP &amp; Daftar idpel:</b> tujuan hasil kini punya mode{" "}
+            <b>Unduh OLAP — format DIL (89 kolom)</b> persis seperti unduhan OLAP AP2T
+            (identitas, semua biaya RP…, stan lengkap, PEMKWH/JAMNYALA/PEMKVARH,{" "}
+            KOGOL/SUBKOGOL). Tersedia pula <b>filter Kogol</b> (mis. 30/31/32 — DIL
+            TNI/POLRI) dan mode <b>Daftar idpel</b>: tempel banyak idpel → data dicari
+            satu per satu → hasil digabung jadi satu Excel OLAP.
+          </p>
+        </div>
+
         {/* langkah 1: buka tab ap2t */}
         <div className="mt-3 rounded-xl bg-gradient-to-r from-sky-50 to-blue-50 p-3.5 ring-1 ring-sky-200">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -4141,7 +4386,71 @@ export default function HomePage() {
 
         {/* langkah 2: filter */}
         <div className="mt-3 rounded-xl bg-slate-50 p-3.5 ring-1 ring-slate-200">
-          <p className="text-xs font-bold text-slate-800">2 · Filter data Monitoring Billing Detil</p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-bold text-slate-800">2 · Filter data Monitoring Billing Detil</p>
+            {/* toggle sumber data: filter biasa / daftar idpel */}
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                disabled={ebRun}
+                onClick={() => setEbSumber("filter")}
+                className={
+                  "flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[10.5px] font-extrabold transition disabled:cursor-not-allowed " +
+                  (ebSumber === "filter"
+                    ? "bg-sky-600 text-white shadow-sm shadow-sky-600/30"
+                    : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100")
+                }
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                Semua data (filter)
+              </button>
+              <button
+                type="button"
+                disabled={ebRun}
+                onClick={() => {
+                  setEbSumber("idpel");
+                  /* mode database tidak boleh untuk data sebagian — pindah ke OLAP */
+                  if (ebMode === "db") setEbMode("olap");
+                }}
+                className={
+                  "flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[10.5px] font-extrabold transition disabled:cursor-not-allowed " +
+                  (ebSumber === "idpel"
+                    ? "bg-amber-600 text-white shadow-sm shadow-amber-600/30"
+                    : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100")
+                }
+              >
+                <ListChecks className="h-3.5 w-3.5" />
+                Daftar idpel — ambil per idpel
+              </button>
+            </div>
+          </div>
+
+          {/* mode daftar idpel: textarea banyak idpel */}
+          {ebSumber === "idpel" && (
+            <div className="mt-2.5 rounded-xl bg-white p-3 ring-1 ring-amber-200">
+              <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                Daftar idpel — tempel banyak idpel (boleh ratusan)
+              </p>
+              <textarea
+                value={ebIdpels}
+                onChange={(e) => setEbIdpels(e.target.value)}
+                disabled={ebRun}
+                rows={5}
+                spellCheck={false}
+                placeholder={"516700489682\n516701216035\n516700012898, 516700128107\n…"}
+                className="mt-1.5 w-full rounded-lg border-2 border-slate-200 bg-white px-2.5 py-2 font-mono text-[11px] leading-relaxed text-slate-800 outline-none transition focus:border-amber-500 disabled:cursor-not-allowed disabled:bg-slate-100"
+              />
+              <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-extrabold text-amber-700 ring-1 ring-amber-200">
+                  {nf.format(ebIdpelList.length)} idpel terbaca — duplikat otomatis dibuang
+                </span>
+                <span className="text-[10px] leading-relaxed text-slate-500">
+                  Pisahkan dengan baris baru, koma, atau spasi. Data diambil SATU PER SATU per idpel pada bulan rekening di samping — filter unitup/tarif/daya/posting tidak dipakai. Idpel yang tidak ditemukan dilaporkan di log.
+                </span>
+              </div>
+            </div>
+          )}
+
           <div className="mt-2.5 grid gap-3 lg:grid-cols-2">
             {/* kiri: bulan + unitup + klp */}
             <div className="space-y-3">
@@ -4174,6 +4483,9 @@ export default function HomePage() {
                   <span className="text-[10px] text-slate-400">kosong = semua bulan</span>
                 </div>
               </div>
+              {/* unitup + kode proses — hanya mode filter (mode idpel mengabaikan) */}
+              {ebSumber === "filter" && (
+                <>
               {/* unitup */}
               <div>
                 <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
@@ -4226,9 +4538,13 @@ export default function HomePage() {
                   })}
                 </div>
               </div>
+                </>
+              )}
             </div>
-            {/* kanan: tarif/daya/posting/idpel/paralel */}
+            {/* kanan: tarif/daya/posting/idpel/kogol/paralel (mode idpel: kogol+paralel saja) */}
             <div className="grid grid-cols-2 gap-3">
+              {ebSumber === "filter" && (
+                <>
               <div>
                 <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Tarif</p>
                 <select
@@ -4274,6 +4590,28 @@ export default function HomePage() {
                   className="mt-1.5 w-full rounded-lg border-2 border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 outline-none transition focus:border-sky-500"
                 />
               </div>
+                </>
+              )}
+              {/* kogol — kode golongan (30/32 = lembaga pemerintah / TNI-POLRI);
+                  dicocokkan ke kolom KOGOL + PEMDA setelah data diambil */}
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                  Kogol <span className="font-normal normal-case text-slate-400">(kode golongan)</span>
+                </p>
+                <select
+                  value={ebKogol}
+                  onChange={(e) => setEbKogol(e.target.value)}
+                  title="Filter kogol — dicocokkan ke kolom KOGOL dan PEMDA data setelah diambil (mis. 32 untuk DIL TNI/POLRI)"
+                  className="mt-1.5 w-full appearance-none rounded-lg border-2 border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 outline-none transition focus:border-amber-500"
+                >
+                  {AP2T_KOGOLS.map((k) => (
+                    <option key={k} value={k}>{k === "SEMUA" ? "SEMUA" : k}</option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[9.5px] leading-snug text-slate-400">
+                  contoh: 30 / 31 / 32 = lembaga pemerintah · TNI/POLRI
+                </p>
+              </div>
               <div>
                 <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Paralel (1–8)</p>
                 <input
@@ -4290,14 +4628,15 @@ export default function HomePage() {
           </div>
         </div>
 
-        {/* langkah 3: tujuan hasil (database otomatis / excel) */}
+        {/* langkah 3: tujuan hasil (database otomatis / excel 57 kolom / OLAP DIL) */}
         <div className="mt-3 rounded-xl bg-gradient-to-r from-emerald-50 to-teal-50 p-3.5 ring-1 ring-emerald-200">
           <p className="text-xs font-bold text-slate-800">3 · Tujuan hasil — mau ke mana data yang diambil?</p>
           <div className="mt-2.5 flex flex-wrap gap-2">
             <button
               type="button"
               onClick={() => setEbMode("db")}
-              disabled={ebRun}
+              disabled={ebRun || ebSumber === "idpel"}
+              title={ebSumber === "idpel" ? "Tidak tersedia untuk daftar idpel — datanya sebagian dan akan menimpa data bulan itu di database" : undefined}
               className={
                 "flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-[11px] font-extrabold transition disabled:cursor-not-allowed " +
                 (ebMode === "db"
@@ -4320,7 +4659,21 @@ export default function HomePage() {
               }
             >
               <FileSpreadsheet className="h-4 w-4" />
-              Unduh Excel saja
+              Unduh Excel saja (57 kolom)
+            </button>
+            <button
+              type="button"
+              onClick={() => setEbMode("olap")}
+              disabled={ebRun}
+              className={
+                "flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-[11px] font-extrabold transition disabled:cursor-not-allowed " +
+                (ebMode === "olap"
+                  ? "bg-gradient-to-r from-amber-500 to-orange-600 text-white shadow-lg shadow-amber-600/30"
+                  : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50")
+              }
+            >
+              <Layers className="h-4 w-4" />
+              Unduh OLAP — format DIL (89 kolom)
             </button>
           </div>
           <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
@@ -4331,6 +4684,16 @@ export default function HomePage() {
                 unggah manual. Data <b>bulan ini</b> dipakai Ceklis Evaluasi sebagai <b>DPM periode
                 INI</b>; data <b>bulan lalu</b> otomatis jadi <b>pembanding</b> (menggantikan SOREK).
                 Mengambil ulang bulan yang sama <b>mengganti</b> data lama (tidak dobel).
+              </>
+            ) : ebMode === "olap" ? (
+              <>
+                Data disusun jadi file Excel <b>format OLAP "Monitoring Billing Detail" (DIL) —
+                89 kolom</b>, persis seperti unduhan OLAP AP2T: identitas (alamat, gardu, kode pos),
+                <b>semua kolom biaya RP…</b>, stan LWBP/WBP/KVARH lengkap dengan _EXP,{" "}
+                <b>PEMKWH/JAMNYALA/PEMKVARH</b>, <b>KOGOL/SUBKOGOL/PEMDA</b>, FAKM/FAKMKVARH, dan DLPD.{" "}
+                {ebSumber === "idpel"
+                  ? "Cocok untuk mengambil data daftar idpel tertentu (mis. DIL segmen tertentu)."
+                  : "Gabungkan dengan filter kogol (mis. 30/32) untuk membuat DIL segmen seperti TNI/POLRI."}
               </>
             ) : (
               <>
@@ -4343,23 +4706,36 @@ export default function HomePage() {
 
         {/* langkah 4: ambil */}
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={ebCek}
-            disabled={ebRun}
-            className="flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2.5 text-xs font-extrabold text-slate-600 ring-1 ring-slate-200 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <Search className="h-4 w-4" />
-            Cek Jumlah
-          </button>
+          {ebSumber === "filter" && (
+            <button
+              type="button"
+              onClick={ebCek}
+              disabled={ebRun}
+              className="flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2.5 text-xs font-extrabold text-slate-600 ring-1 ring-slate-200 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Search className="h-4 w-4" />
+              Cek Jumlah{ebKogol !== "SEMUA" ? " (sebelum kogol)" : ""}
+            </button>
+          )}
           <button
             type="button"
             onClick={ebAmbil}
             disabled={ebRun || !ebStat?.adaToken}
-            className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-green-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-lg shadow-emerald-600/30 transition hover:from-emerald-700 hover:to-green-700 disabled:cursor-not-allowed disabled:from-slate-300 disabled:to-slate-300 disabled:shadow-none"
+            className={
+              "flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-extrabold text-white transition hover:from-emerald-700 hover:to-green-700 disabled:cursor-not-allowed disabled:from-slate-300 disabled:to-slate-300 disabled:shadow-none shadow-lg disabled:shadow-none " +
+              (ebMode === "olap"
+                ? "bg-gradient-to-r from-amber-500 to-orange-600 shadow-amber-600/30 hover:from-amber-600 hover:to-orange-700"
+                : "bg-gradient-to-r from-emerald-600 to-green-600 shadow-emerald-600/30")
+            }
           >
             {ebMode === "db" ? <Database className="h-4 w-4" /> : <Download className="h-4 w-4" />}
-            {ebMode === "db" ? "Mulai Ambil → Masuk Database" : "Mulai Ambil → Unduh Excel"}
+            {ebMode === "db"
+              ? "Mulai Ambil → Masuk Database"
+              : ebMode === "olap"
+              ? ebSumber === "idpel"
+                ? `Cari & Unduh → OLAP DIL (${nf.format(ebIdpelList.length)} idpel)`
+                : "Mulai Ambil → Unduh OLAP (DIL)"
+              : "Mulai Ambil → Unduh Excel"}
           </button>
           {ebRun && (
             <button
@@ -4396,8 +4772,19 @@ export default function HomePage() {
               <p className="min-w-[220px] flex-1 text-xs leading-relaxed text-emerald-900">
                 <b>{nf.format(ebDone.n)} baris</b> berhasil diambil → file{" "}
                 <code className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold">{ebDone.file}</code>{" "}
-                terunduh (format 57 kolom "pecahan kota", semua STAN LWBP/WBP/KVARH).
-                Lanjut: menu <b>Unggah Data</b> → pilih jenis <b>DPM — periode INI</b>. Untuk pembanding bulan lalu: kembali ke menu ini, pilih bulan lalu, mode <b>MASUK DATABASE OTOMATIS</b>.
+                terunduh{" "}
+                {ebMode === "olap" ? (
+                  <>
+                    (format <b>OLAP/DIL 89 kolom</b> — identitas + semua biaya RP… + stan
+                    LWBP/WBP/KVARH lengkap + PEMKWH/JAMNYALA/PEMKVARH + KOGOL/SUBKOGOL). Bisa
+                    diunggah kembali lewat menu <b>Unggah Data</b> atau dipakai langsung.
+                  </>
+                ) : (
+                  <>
+                    (format 57 kolom "pecahan kota", semua STAN LWBP/WBP/KVARH).
+                    Lanjut: menu <b>Unggah Data</b> → pilih jenis <b>DPM — periode INI</b>. Untuk pembanding bulan lalu: kembali ke menu ini, pilih bulan lalu, mode <b>MASUK DATABASE OTOMATIS</b>.
+                  </>
+                )}
               </p>
             ) : (
               <p className="min-w-[220px] flex-1 text-xs leading-relaxed text-emerald-900">
@@ -4440,6 +4827,8 @@ export default function HomePage() {
               <li>Token kedaluwarsa? Login ulang di tab AP2T, lalu klik "Mulai Ambil Data" lagi.</li>
               <li>Mode <b>MASUK DATABASE OTOMATIS</b>: data masuk sebagai DPM periode INI, BLTH otomatis dari thblrek — alur jadi <b>Login New AP2T → Ceklis Evaluasi</b> (tanpa unduh/unggah manual).</li>
               <li>Mode <b>Unduh Excel saja</b>: alur lama <b>Login New AP2T</b> → <b>Unggah Data</b> → <b>Ceklis Evaluasi</b>.</li>
+              <li>Mode <b>Unduh OLAP (DIL 89 kolom)</b>: format persis unduhan OLAP AP2T (contoh: DIL TNI/POLRI) — gabungkan dengan <b>filter kogol</b> (mis. 30/31/32) untuk DIL segmen tertentu. Kolom PEMKWH/JAMNYALA/PEMKVARH dihitung otomatis dari data bila API tidak mengirimkannya.</li>
+              <li>Mode <b>Daftar idpel</b>: tempel banyak idpel → data dicari SATU PER SATU (paralel) → hasil digabung jadi satu Excel OLAP. Idpel yang tidak ditemukan dilaporkan di log. Tidak tersedia untuk MASUK DATABASE (datanya sebagian — akan menimpa data bulan itu).</li>
             </ul>
           </div>
         </details>
